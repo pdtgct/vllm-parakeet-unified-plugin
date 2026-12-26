@@ -152,7 +152,9 @@ own graphs and compilation have to stay off for this model.
 Before memory profiling the model allocates the workspace and its pinned host buffers, and it runs
 the widest call once, so that core's profile counts them. Where core estimates graph memory, a
 profiling capture reports its total plus a 64 MiB margin, and startup fails if the serving capture
-retains more than that.
+retains more than that. Part of the profiling capture's memory is not returned when its graphs are
+released, and the serving capture's reading leaves that part out. The model reads it once after the
+release, reports it with the serving total, and logs a warning if their sum exceeds the reported total.
 
 ## Sessions
 

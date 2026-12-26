@@ -115,9 +115,11 @@ memory during a capture:
 | Serving capture after a profiling capture in the same process | 280 MiB |
 
 The third reading leaves out memory the process already holds from the profiling capture, so it is not
-what the serving graphs need. The CUDA driver keeps graph memory after the graphs are destroyed and
-reuses it. A later run on this package measured it directly: after the profiling graphs were released,
-930 MiB stayed allocated outside PyTorch's allocator, and the serving capture added nothing outside it.
+what the serving graphs need. A later run on this package measured that memory: after the profiling
+graphs were released, 930 MiB stayed allocated outside PyTorch's allocator, and the serving capture
+added nothing outside it. The first capture step leaves it, eager warm-ups included; the run did not
+separate the graphs' share from the warm-ups'. NVIDIA [describes](https://forums.developer.nvidia.com/t/cuda-graph-memory-reservations/233369)
+this behaviour for CUDA graphs: the memory of a destroyed graph stays allocated for reuse.
 
 ## The installed package on an A40
 

@@ -397,6 +397,69 @@ def test_a_serving_capture_within_the_profiling_capture_passes(tmp_path, monkeyp
     assert env.graphs._profiling_figures["margin_bytes"] > 0
 
 
+def _profiled_with_kept(tmp_path, monkeypatch):
+    """Eight cells of 35 MiB, and a first capture that takes 930 MiB which its
+    release does not return, as measured on an A40 for twelve cells."""
+    env = build_graphed(
+        monkeypatch,
+        tmp_path,
+        keys={"captured_geometries": [NARROW], "encoder_capture_sizes": "exact"},
+        sizing=Sizing.PROFILED,
+        driver="fake-cuda",
+    )
+    env.fake.capture_cost = 35 << 20
+    env.fake.first_capture_kept = 930 << 20
+    env.core.prepare()
+    env.core.bind_profiling()
+    env.core.profiling_capture()
+    env.core.clear()
+    env.core.bind_serving()
+    return env
+
+
+def _kept_warnings(caplog):
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.WARNING and "more graph memory than" in r.getMessage()
+    ]
+
+
+def test_memory_the_profiling_capture_kept_is_reported(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    env = _profiled_with_kept(tmp_path, monkeypatch)
+    env.core.serving_capture()
+    mib = 1 << 20
+    memory = env.graphs.memory_report()
+    assert memory["profiling_call_total"] == 1274 * mib
+    assert memory["profiling_kept"] == 930 * mib
+    assert memory["serving_total"] == 280 * mib
+    assert memory["kept_and_serving"] == 1210 * mib
+    line = [m for m in caplog.messages if "serving capture captured" in m]
+    assert len(line) == 1 and "930.00 MiB" in line[0] and "1210.00 MiB" in line[0]
+    assert _kept_warnings(caplog) == []
+    # a release with nothing of the profiling capture left reads nothing
+    reads = len(env.fake.readings)
+    env.graphs.release_profiling()
+    assert len(env.fake.readings) == reads
+    assert env.graphs.memory_report()["profiling_kept"] == 930 * mib
+
+
+def test_kept_plus_serving_over_the_profiling_total_warns_and_starts(
+    tmp_path, monkeypatch, caplog
+):
+    env = _profiled_with_kept(tmp_path, monkeypatch)
+    env.fake.capture_cost = 50 << 20  # 400 MiB, of the 344 MiB left
+    env.core.serving_capture()
+    warned = _kept_warnings(caplog)
+    assert len(warned) == 1, warned
+    for text in ("930.00", "400.00", "1330.00", "1274.00", "56.00"):
+        assert f"{text} MiB" in warned[0], (text, warned[0])
+    assert "--gpu-memory-utilization" in warned[0]
+    assert "--kv-cache-memory-bytes" in warned[0]
+    env.core.post_warmup()
+
+
 def test_a_fixed_budget_needs_no_profiling_capture_and_warns(
     tmp_path, monkeypatch, caplog
 ):
@@ -407,6 +470,9 @@ def test_a_fixed_budget_needs_no_profiling_capture_and_warns(
     assert not env.core.estimate_runs()
     env.core.startup()
     assert env.graphs._profiling_figures is None
+    memory = env.graphs.memory_report()
+    assert memory["profiling_kept"] is None and memory["kept_and_serving"] is None
+    assert not any("kept" in message for message in caplog.messages)
     warned = [
         r for r in caplog.records if "not charged to the budget" in r.getMessage()
     ]

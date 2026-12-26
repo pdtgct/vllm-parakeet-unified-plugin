@@ -35,6 +35,8 @@ Memory model (bytes, all host integers):
   the tensor is collected. Each reading lowers ``free`` by ``jitter`` first, so
   with ``jitter`` > 0 every reading is a distinct value a test can locate in the
   log.
+* ``first_capture_kept`` bytes leave ``free`` with the first graph of the
+  process and never return, whatever is released.
 * ``reserved`` follows retained graph and margin bytes; a capture also
   reserves ``transient`` bytes while it runs, so the peak exceeds the
   retained total. ``reset_peak_memory_stats`` resets the peak.
@@ -163,7 +165,6 @@ class FakeCUDAGraph:
         self.pool_handle: Any = None
         self.stream: Any = None
         self.replays = 0
-        self._retained = 0
         fake.graphs.append(weakref.ref(self))
         weakref.finalize(self, fake._release_graph, self.index)
 
@@ -193,9 +194,10 @@ class FakeCUDAGraph:
         fake.capturing = None
         fake.reserved -= fake.transient
         self.captured = True
-        self._retained = fake.capture_cost
-        fake.free -= self._retained
-        fake.reserved += self._retained
+        fake.graph_bytes[self.index] = fake.capture_cost
+        fake.free -= fake.capture_cost
+        fake.take_kept()
+        fake.reserved += fake.capture_cost
         fake.peak_reserved = max(fake.peak_reserved, fake.reserved)
         fake.capture_order.append(self.index)
 
@@ -219,10 +221,7 @@ class FakeCUDAGraph:
         self._drop()
 
     def _drop(self) -> None:
-        if self._retained:
-            self._fake.free += self._retained
-            self._fake.reserved -= self._retained
-            self._retained = 0
+        self._fake.return_graph_bytes(self.index)
         self.captured = False
 
     def pool(self) -> Any:
@@ -254,6 +253,9 @@ class FakeCuda:
         #: Bytes a completed cell capture retains, and extra bytes a capture
         #: reserves while it runs.
         self.capture_cost = 1 << 20
+        self.first_capture_kept = 0
+        #: Graph index to the bytes that graph's capture still retains.
+        self.graph_bytes: dict[int, int] = {}
         self.transient = 3 << 20
         self.margin_bytes = MARGIN_BYTES
         self.margin_rounding = 0
@@ -288,6 +290,10 @@ class FakeCuda:
         return [e[0] for e in self.events]
 
     # -- memory readings -------------------------------------------------------
+    def take_kept(self) -> None:
+        self.free -= self.first_capture_kept
+        self.first_capture_kept = 0
+
     def mem_get_info(self, device: Any = None) -> tuple[int, int]:
         self.free -= self.jitter
         free = self.free
@@ -340,7 +346,13 @@ class FakeCuda:
         self._log("graph.new", graph.index)
         return graph
 
+    def return_graph_bytes(self, index: int) -> None:
+        retained = self.graph_bytes.pop(index, 0)
+        self.free += retained
+        self.reserved -= retained
+
     def _release_graph(self, index: int) -> None:
+        self.return_graph_bytes(index)
         self.events.append(("cuda.graph.released", index))
 
     @contextlib.contextmanager
