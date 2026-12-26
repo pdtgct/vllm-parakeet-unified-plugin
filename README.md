@@ -124,8 +124,9 @@ Those that name a geometry or a capture size are for the live mode; the whole-fi
   and computes the encoder at float16. This option is **experimental** and newer than v0.1.0rc2: to use it, install
   the plugin from commit `f08190d5ede820a133294640544b834ff03bc9fc` in place of the tag. It is off by default: the default is
   `"float32"`. On one A40 it served at least 120 real-time streams within the limits where float32 served 40, with
-  the same word error rate ([evidence](docs/evidence.md#the-float16-encoder-on-an-a40)). It has been measured on
-  that one GPU, with short read speech at the default geometry. Keep `--dtype float32`: the features, the decoder
+  the same word error rate ([evidence](docs/evidence.md#the-float16-encoder-on-an-a40)). In the whole-file mode it
+  raised 496 times real time to 845. It has been measured on one A40 at a time, with read speech, and in the live
+  mode at the default geometry only. Keep `--dtype float32`: the features, the decoder
   and the stream's state stay at float32. The [design](docs/high-level-design.md#encoder-precision) describes it.
 
 ## Limits
@@ -159,7 +160,9 @@ Whole files:
 - Live streams are refused.
 - The response is text. Word times, prompts, word boosting and translation are refused.
 - `--num-gpu-blocks-override` is required, at one more than `--max-num-seqs` or higher.
-- It has been checked on a CPU, not on a GPU.
+- Speed and accuracy are measured on one A40 only, with read speech: 496 times real time with 32 files of 54 s at
+  once, and NeMo's offline word error rate on LibriSpeech test-clean
+  ([evidence](docs/evidence.md#the-whole-file-mode-on-an-a40)).
 
 ## Documentation
 

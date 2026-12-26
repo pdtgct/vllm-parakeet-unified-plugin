@@ -250,8 +250,8 @@ vllm serve ./parakeet-unified-converted \
   the difference stays free for vLLM's own route. Up to `max_file_owners` files are held, and
   `load_shed_max_sessions` must be above that.
 
-At startup the server compiles the encoder for seven file lengths, so it starts more slowly than the live server.
-It is ready when the two commands of step 6 succeed.
+The first start compiles the encoder for seven file lengths, which took 13 minutes on an A40. Later starts reuse
+the result and took about two. The server is ready when the two commands of step 6 succeed.
 
 Transcribe a file in any of three ways. The first two are the frontend's: Riva gRPC `Recognize`, here with
 NVIDIA's public client from step 6, and the frontend's file route.
@@ -284,6 +284,11 @@ Prefer the frontend's routes for clients you do not control. The frontend queues
 A transcript is complete or an error: a client's token limit does not
 shorten it.
 
+On one A40, 32 clients that sent 54-second files got 496 seconds of audio transcribed in each second. The word
+error rate on LibriSpeech test-clean was 1.62%, the same as NeMo's offline mode. The [evidence](evidence.md#the-whole-file-mode-on-an-a40)
+has other file lengths and loads. The experimental option `"experimental_encoder_compute_dtype": "float16"`,
+added to `--hf-overrides`, raised the 496 to 845 with the same word error rate.
+
 A file has vLLM's default limits, and the first one reached applies:
 
 | Limit | Default | Variable |
@@ -306,12 +311,13 @@ three and a half, and the second under two.
 With step 3's options, an earlier commit served 40 real-time streams over `/v1/realtime` on one A40, with 95% of
 final transcripts within 560 ms ([evidence](evidence.md#latency-and-capacity-on-an-a40)).
 
-The frontend's two endpoints for whole files were measured with the live server on one A40
-([evidence](evidence.md#whole-files-on-an-a40)). Apart from these two and `StreamingRecognize`, the Riva
+The frontend's two endpoints for whole files were measured on one A40, with the live server
+([evidence](evidence.md#whole-files-on-an-a40)) and with the server of step 7. Apart from these two and `StreamingRecognize`, the Riva
 endpoints have not been run with this model on a GPU, and no test has streamed for several clients at once over the Riva endpoints.
 
-Step 7 has been checked on a CPU only: the encoder and decoder against NeMo's offline token IDs with the published
-checkpoint, and the three routes with a small random model.
+The server of step 7 ran on one A40 with the command above, plus per-step logging. All three routes transcribed
+LibriSpeech test-clean there, called by a benchmark client instead of the commands of step 7
+([evidence](evidence.md#the-whole-file-mode-on-an-a40)).
 
 ## Next
 

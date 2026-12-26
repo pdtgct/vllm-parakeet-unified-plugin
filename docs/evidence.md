@@ -1,9 +1,9 @@
 # Evidence
 
-Seven records were measured on this package: the [installed package on an A40](#the-installed-package-on-an-a40),
+Eight records were measured on this package: the [installed package on an A40](#the-installed-package-on-an-a40),
 the [graph memory and start checks](#graph-memory-and-row-limits-on-an-a40), the
 [latency and capacity measurement](#latency-and-capacity-on-an-a40), the
-[float16 encoder](#the-float16-encoder-on-an-a40), [whole files](#whole-files-on-an-a40), the
+[float16 encoder](#the-float16-encoder-on-an-a40), [whole files](#whole-files-on-an-a40) with the live server, the [whole-file mode](#the-whole-file-mode-on-an-a40), the
 [quick start](#the-quick-start-on-an-a40) and the [session conformance check](#session-conformance-on-cpu). Every other record was measured before
 this package was split from the
 [Nemotron streaming plugin](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin), where the
@@ -29,7 +29,8 @@ The check IDs are defined in the
 | [Graph memory and row limits](#graph-memory-and-row-limits-on-an-a40): OR-9e, OR-9f | A40 | this repository, `a162f51` and `2cabde8` |
 | [Latency and capacity](#latency-and-capacity-on-an-a40) | A40 | this repository, `2cabde8` |
 | [The float16 encoder](#the-float16-encoder-on-an-a40): OR-17, accuracy, latency and capacity | A40 | this repository, `f08190d` |
-| [Whole files](#whole-files-on-an-a40): speed and accuracy | A40 | this repository, `34f558e` (v0.1.0rc2) |
+| [Whole files](#whole-files-on-an-a40) with the live server: speed and accuracy | A40 | this repository, `34f558e` (v0.1.0rc2) |
+| [The whole-file mode](#the-whole-file-mode-on-an-a40): OR-23, speed and accuracy | A40 | this repository, `abdbdc9` |
 | [The quick start](#the-quick-start-on-an-a40): its commands as written | A40 | this repository, `75fb00b`; v0.1.0rc2 has the same package code |
 
 The speech clips are utterances of [LibriSpeech](https://www.openslr.org/12) test-clean (CC BY 4.0). The references come from NeMo
@@ -249,7 +250,7 @@ run logs are not public.
 
 ## Whole files on an A40
 
-One run on 2026-12-26 (UTC) of v0.1.0rc2 with `vllm-riva-frontend` v0.5.0rc2 at float32, on one A40. A whole file runs as a
+One run on 2026-12-26 (UTC) of v0.1.0rc2 with `vllm-riva-frontend` v0.5.0rc2 at float32, on one A40. With the live server, a whole file runs as a
 stream without pacing, at the server's geometry `(70, 7, 7)`: the transcript is the streaming one, not that of the model's
 offline mode. The client,
 [asr-framework-benchmarking](https://github.com/pdtgct/asr-framework-benchmarking), kept a fixed number of requests in flight on
@@ -271,6 +272,39 @@ trial, and the table gives the mean over the trials.
 - **Accuracy:** 1.78% word error rate on test-clean with `whisper-normalizer` 0.1.12. NeMo's offline mode gives 1.62% on the same
   files.
 - No request failed.
+
+## The whole-file mode on an A40
+
+One run on 2026-12-26 (UTC) of `abdbdc9` with `vllm-riva-frontend` `3bb8b64`, core `fab1cba836` and torch 2.14.0+cu132, on one
+A40 with driver 595.112.13. The server ran with the [quick start](quickstart.md#7-transcribe-whole-files)'s command, which starts
+the model's offline mode. The audio, the client and the definition of RTFx are those of the section above. The second server
+differs in `experimental_encoder_compute_dtype` only.
+
+| Audio | Files at once | Trials | RTFx, float32 | Time per file p50 / p95, s | RTFx, float16 encoder | Time per file p50 / p95, s |
+| --- | --- | --- | --- | --- | --- | --- |
+| One 54.4 s clip, repeated | 1 | 3 | 121.7 | 0.44 / 0.46 | | |
+| The same | 4 | 3 | 176.7 | 1.20 / 1.29 | | |
+| The same | 32 | 3 | 495.8 | 3.32 / 3.71 | 844.7 | 1.80 / 2.36 |
+| The same | 64 | 2 | 586.2 | 5.51 / 5.93 | | |
+| 300 s files | 8 | 2 | 210.7 | 11.19 / 11.34 | | |
+| 600 s files | 8 | 2 | 182.1 | 21.44 / 26.28 | 238.6 | 17.64 / 21.60 |
+| LibriSpeech test-clean, 2,620 files | 32 | 1 | 284.8 | 0.83 / 1.12 | 461.0 | 0.49 / 0.73 |
+
+- **Against the live server:** on the clip at 32 files, RTFx is 7.9 times that of the section above; on test-clean it is 5.0 times.
+- **Accuracy:** 1.62% word error rate on test-clean with `whisper-normalizer` 0.1.12, and after that normalization all 2,620 transcripts
+  equal those of NeMo's offline mode. With the float16 encoder the rate is also 1.62%, and 2,618 transcripts equal the float32 ones.
+- **Routes:** the figures are for `Recognize`. On test-clean, the frontend's file route and core's
+  `/v1/audio/transcriptions` gave the same RTFx within 0.5%. On the clip at 32 files, core's route gave 0.96 of it.
+- **Start:** the first start compiles the encoder for seven file lengths, which took 12.6 minutes at float32 and 12.8 with the
+  float16 encoder. A later start with the same compilation cache was ready after 125 s.
+- **Memory (OR-23):** an idle engine held 2.8 GiB, and its largest step took 7.7 GiB more, below the 7.9 GiB that core had charged. With
+  the float16 encoder the two figures are 1.8 and 3.9 GiB.
+- **Compiled against eager (OR-23):** at float32 no label differed between the eager and the compiled engine, between batch sizes, or
+  against NeMo's token IDs on the 22 reference clips. The worst encoder frame of any batch differed from the eager encoder
+  without padding by 3.5e-5 at float32 and by 6.7e-2 at float16 (relative L2), and the last frame by at most 2.4e-6 and 2.3e-3.
+- No request failed.
+
+This is one run on one GPU, with read speech. The long files are test-clean utterances joined together. The run logs are not public.
 
 ## The quick start on an A40
 
@@ -306,7 +340,7 @@ the check.
 - Latency and capacity at other geometries, over the Riva endpoints, with long streams, and over hours.
 - The Riva endpoints other than `StreamingRecognize` and the two for whole files, with this model on a GPU.
 - Streaming over the Riva endpoints with several clients at once.
-- The float16 encoder with noisy, accented or long speech, at other geometries, on a second GPU, for whole files, and above 120
-  streams.
+- The float16 encoder with noisy or accented speech, at other geometries, on a second GPU, and above 120 streams.
+- The whole-file mode with noisy or accented speech, on a second GPU, and on recordings that are not joined utterances.
 - GPUs other than the A40, and more than 64 rows in a float32 step on
   a GPU.
