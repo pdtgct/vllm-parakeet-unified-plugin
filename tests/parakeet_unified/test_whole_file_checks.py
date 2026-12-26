@@ -336,8 +336,12 @@ def _an_encoder_difference(report):
     report["encoder"][6]["alone and unpadded"].update(worst=9e-2, last=9e-2)
 
 
+def _an_encoder_difference_inside_the_file(report):
+    report["encoder"][4]["batch and unpadded"].update(worst=1.0)
+
+
 def _a_value_that_is_not_a_number(report):
-    report["encoder"][2]["batch and alone"].update(worst=math.nan, last=math.nan)
+    report["encoder"][2]["batch and alone"].update(worst=math.nan)
 
 
 def _an_uncompared_length(report):
@@ -381,6 +385,7 @@ def _tf32(report):
         (_no_charge, "no figures"),
         (_taken_outside_pytorch, "536870912 bytes were taken outside PyTorch"),
         (_an_encoder_difference, "alone and unpadded at 7501: the .* 9.00e-02"),
+        (_an_encoder_difference_inside_the_file, "unpadded at 1501: the worst .* 1.0"),
         (_a_value_that_is_not_a_number, "batch and alone at 376: .* nan"),
         (_an_uncompared_length, "batch and alone at 751 were not compared"),
         (_a_smaller_batch_compared, "no file of the largest batch at 3751"),
@@ -524,13 +529,13 @@ def ten_seconds():
     return audios, audios[:1]
 
 
-def _encoder_problems(worker):
+def _encoder_problems(worker, arm="eager"):
     """The gate's problems at the length that ran."""
     report = {
         "steps": whole_file_steps.STEPS,
         "encoder": whole_file_steps.check_encoder(worker),
     }
-    found = checks.encoder_problems(report, ARMS["eager"])
+    found = checks.encoder_problems(report, ARMS[arm])
     return [problem for problem in found if " at 126" in problem]
 
 
@@ -572,6 +577,31 @@ def test_a_row_that_reads_its_batch_is_found(core, ten_seconds, monkeypatch):
         "batch and alone",
         "batch and unpadded",
     ]
+
+
+@pytest.mark.parametrize("value", [0.0, math.nan, math.inf])
+@pytest.mark.parametrize("arm", ["compiled", "compiled-float16"])
+def test_a_wrong_frame_inside_the_file_is_found(
+    core, ten_seconds, monkeypatch, arm, value
+):
+    """In a batch only, with the last frame intact."""
+    encode = type(core.encoder).forward
+
+    def lost(self, features, valid):
+        encoded, frames = encode(self, features, valid)
+        if len(encoded) > 1:
+            encoded = encoded.clone()
+            encoded[:, :, 40] = value
+        return encoded, frames
+
+    monkeypatch.setattr(type(core.encoder), "forward", lost)
+    worker = _worker(core, captured=False, steps=ten_seconds)
+    problems = _encoder_problems(worker, arm)
+    assert [p.split(" at ")[0] for p in problems] == [
+        "batch and alone",
+        "batch and unpadded",
+    ]
+    assert all("'at': 40" in problem for problem in problems)
 
 
 # -------------------------------------------------- memory outside PyTorch

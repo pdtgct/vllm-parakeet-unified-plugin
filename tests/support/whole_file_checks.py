@@ -39,14 +39,21 @@ class Arm:
 #: * float32: padding and batching change the worst frame by at most 1e-5. The
 #:   bound, 1e-3, leaves a factor of 100 for the GPU's kernels.
 #: * float16: they change the worst frame by up to 2.2e-2, too near the mask
-#:   error for a bound, so that figure is recorded only. The last frame, where a
-#:   padding or mask error is largest, changes by at most 1.7e-3. Its bound,
-#:   2e-2, leaves a factor of 10.
+#:   error for a close bound: :data:`WORST_FRAME` is its bound. The last frame,
+#:   where a padding or mask error is largest, changes by at most 1.7e-3. Its
+#:   bound, 2e-2, leaves a factor of 10.
 ARMS = {
     "eager": Arm(True, "float32", False, "worst", 1e-3),
     "compiled": Arm(False, "float32", True, "worst", 1e-3),
     "compiled-float16": Arm(False, "float16", False, "last", 2e-2),
 }
+
+#: The bound of every frame in each arm, for an error inside the file that leaves
+#: the last frame intact. It is more than ten times float16's worst frame, which
+#: did not grow from 7.44 s to 30 s. A lost frame differs by 1. A frame from
+#: another part of the same file differs by 1.2 in the median and by at least
+#: 0.46 (30 s).
+WORST_FRAME = 0.3
 
 #: The most labels in 1,000 of a compiled arm that may differ from the eager arm
 #: over all files. A label whose two best scores are nearly equal can change with
@@ -370,13 +377,15 @@ def encoder_problems(report: Mapping[str, Any], arm: Arm) -> list[str]:
             if pair not in record:
                 problems.append(f"{pair} at {bucket} were not compared")
                 continue
-            value = record[pair][arm.encoder_measure]
-            # Not a number fails too.
-            if not value <= arm.encoder_bound:
-                problems.append(
-                    f"{pair} at {bucket}: the {arm.encoder_measure} frame differs by "
-                    f"{value:.2e}, more than {arm.encoder_bound:.0e}: {record[pair]}"
-                )
+            bounds = {"worst": WORST_FRAME, arm.encoder_measure: arm.encoder_bound}
+            for measure, bound in bounds.items():
+                value = record[pair][measure]
+                # Not a number fails too: it is always the worst frame.
+                if not value <= bound:
+                    problems.append(
+                        f"{pair} at {bucket}: the {measure} frame differs by "
+                        f"{value:.2e}, more than {bound:.0e}: {record[pair]}"
+                    )
     return problems
 
 
