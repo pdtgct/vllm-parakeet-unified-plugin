@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import torch
 from torch import nn
-
 from vllm_nemotron_asr_streaming.nemotron_asr.featurizer import MelFeaturizer
 
 # Added to the standard deviation after the square root (features.py:52).

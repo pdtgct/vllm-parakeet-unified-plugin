@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """OR-9b: the graphed configuration and its capture lifecycle on the CPU.
 
-The runner accepted and refused as the design states (G-1, section 2); the
-arena, workspace and pinned buffers sized as section 3 states; the capture
+The runner accepted and refused as docs/high-level-design.md states; the
+arena, workspace and pinned buffers sized from it; the capture
 order, the inventory and fit checks; the graph-memory handling (a required
 profiling capture that did not run, a serving capture that exceeds its
 profiling capture, and the paths where none is required). Core's startup runs
@@ -22,13 +22,13 @@ from support import parakeet_harness as ph  # noqa: E402
 from support.fake_cuda import set_cuda_platform  # noqa: E402
 from support.parakeet_graph_env import build_graphed, hook_configuration  # noqa: E402
 from support.txg_api import Sizing  # noqa: E402
-
 from vllm_nemotron_asr_streaming.nemotron_asr import model_state_v2  # noqa: E402
-from vllm_nemotron_asr_streaming.parakeet_unified import graphs  # noqa: E402
-from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (  # noqa: E402
+
+from vllm_parakeet_unified import graphs  # noqa: E402
+from vllm_parakeet_unified.serving_config import (  # noqa: E402
     GEOMETRY_TABLE,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified.streaming_config import (  # noqa: E402
+from vllm_parakeet_unified.streaming_config import (  # noqa: E402
     ParakeetUnifiedStreamingConfig,
 )
 
@@ -69,7 +69,7 @@ def test_the_hook_configuration_is_accepted(tmp_path, monkeypatch):
         vllm_config = _config(tmp_path / str(len(str(keys))), monkeypatch, keys=keys)
         ParakeetUnifiedStreamingConfig.verify_and_update_config(vllm_config)
         hf = vllm_config.model_config.hf_config
-        from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
+        from vllm_parakeet_unified.serving_config import (
             serving_errors,
         )
 
@@ -144,7 +144,7 @@ def test_cache_aware_graph_keys_stay_refused(tmp_path, monkeypatch):
     ],
 )
 def test_malformed_graph_keys_are_refused(key, value, text):
-    from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
+    from vllm_parakeet_unified.serving_config import (
         ParakeetUnifiedServingConfig,
         graph_errors,
     )
@@ -173,7 +173,7 @@ def test_graph_keys_are_refused_under_enforce_eager(tmp_path, key, value):
 # --------------------------------------------------------------- the sizes
 
 
-def test_buffers_are_sized_as_the_design_states(tmp_path, monkeypatch):
+def test_buffers_are_sized_from_the_largest_geometry(tmp_path, monkeypatch):
     env = build_graphed(
         monkeypatch, tmp_path, keys=KEYS, async_scheduling=True, max_num_seqs=4
     )

@@ -21,14 +21,14 @@ import soundfile  # noqa: E402
 from support import engine_child  # noqa: E402
 from support import parakeet_graph_checks as checks  # noqa: E402
 from vllm.exceptions import GenerationError  # noqa: E402
-
 from vllm_nemotron_asr_streaming.nemotron_asr.advance import (  # noqa: E402
     ROW_STATUS_STREAM_FAILED,
 )
 from vllm_nemotron_asr_streaming.nemotron_asr.frontend import (  # noqa: E402
     ROW_STATUS_GEOMETRY,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (  # noqa: E402
+
+from vllm_parakeet_unified.serving_config import (  # noqa: E402
     GEOMETRY_TABLE,
     ParakeetUnifiedServingConfig,
 )
@@ -126,8 +126,8 @@ def test_the_request_is_matched_by_its_given_name_not_a_longer_one():
 
 
 def test_the_failure_units_change_one_geometry(tmp_path):
-    from vllm_nemotron_asr_streaming.parakeet_unified.buffered import Geometry
-    from vllm_nemotron_asr_streaming.parakeet_unified.packer import ParakeetPacker
+    from vllm_parakeet_unified.buffered import Geometry
+    from vllm_parakeet_unified.packer import ParakeetPacker
 
     packer = ParakeetPacker(
         geometry=Geometry(*GEOMETRY_TABLE[DEFAULT]),
@@ -562,10 +562,11 @@ def test_compare_tensors_rejects_non_finite_values():
 
 
 def test_an_underfunded_serving_peak_fails_within_the_estimate_tolerance():
-    """The reviewer's counterexample, in MiB: profiling total (with margin)
-    200, serving total 200, core's estimate 194 (within the tolerance), core's
-    activation budget 994, profile peak 800, serving step peak 798. The
-    headroom (800) hides it, but the serving capture and its peak need 998."""
+    """A budget too small by less than the tolerance, in MiB: profiling total
+    (with margin) 200, serving total 200, core's estimate 194 (within the
+    tolerance), core's activation budget 994, profile peak 800, serving step
+    peak 798. The headroom (800) hides it, but the serving capture and its peak
+    need 998."""
     mib = 1 << 20
     report = {
         "memory": {

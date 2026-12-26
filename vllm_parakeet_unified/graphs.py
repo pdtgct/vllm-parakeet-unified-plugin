@@ -35,7 +35,6 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn.functional as F
-
 from vllm_nemotron_asr_streaming import capture_sizes
 from vllm_nemotron_asr_streaming.nemotron_asr import graph_memory, state_scatter
 from vllm_nemotron_asr_streaming.nemotron_asr.advance import (
@@ -61,14 +60,15 @@ from vllm_nemotron_asr_streaming.nemotron_asr.transaction_graph import (
     _describe_layouts,
     _views_layout,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified import batched
-from vllm_nemotron_asr_streaming.parakeet_unified.buffered import FLAGS, Geometry
-from vllm_nemotron_asr_streaming.parakeet_unified.compiled_encoder import (
+
+from vllm_parakeet_unified import batched
+from vllm_parakeet_unified.buffered import FLAGS, Geometry
+from vllm_parakeet_unified.compiled_encoder import (
     CompiledEncoder,
     GeometryCore,
     disable_tf32,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
+from vllm_parakeet_unified.serving_config import (
     ENVELOPE_HEADER_VALUES,
 )
 

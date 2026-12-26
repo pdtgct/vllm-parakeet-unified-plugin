@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from vllm_nemotron_asr_streaming.parakeet_unified import convert as C
+from vllm_parakeet_unified import convert as C
 
 
 def _pb2():

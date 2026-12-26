@@ -9,8 +9,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from vllm_nemotron_asr_streaming.parakeet_unified import buffered as B  # noqa: E402
-from vllm_nemotron_asr_streaming.parakeet_unified.config import (  # noqa: E402
+from vllm_parakeet_unified import buffered as B  # noqa: E402
+from vllm_parakeet_unified.config import (  # noqa: E402
     ParakeetUnifiedConfig,
 )
 
@@ -47,7 +47,7 @@ def _cfg(**overrides) -> ParakeetUnifiedConfig:
 
 
 def _model(**overrides):
-    from vllm_nemotron_asr_streaming.parakeet_unified.model import (
+    from vllm_parakeet_unified.model import (
         ParakeetUnifiedOffline,
     )
 
@@ -76,7 +76,7 @@ def test_admits_trained_geometries_and_refuses_others() -> None:
             B.admit_geometry(cfg, B.Geometry(*bad))
 
 
-def test_page_size_matches_the_design() -> None:
+def test_page_layout_and_size() -> None:
     """OR-6: 501,824 bytes at the largest geometry, 440,384 at (70, 7, 7)."""
     layout = B.build_state_layout(_cfg())
     assert layout.names == (

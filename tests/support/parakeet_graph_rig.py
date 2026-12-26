@@ -5,9 +5,9 @@ pool of pages, the step's rows, and the batched call's reference.
 ``Rig`` runs a step through ``graphs.ParakeetGraphs.run_step`` over one pool
 (with the stand-in graph driver, whose replay calls the function a cell
 records), and :func:`reference_step` runs the same rows through the batched
-call as step 3a ran them (``batched.stage`` per group, one commit after every
-group, the output rules) over another pool; a test compares the pools and the
-outputs."""
+call as the reference runs them (``batched.stage`` per group, one commit after
+every group, the output rules) over another pool; a test compares the pools and
+the outputs."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import torch
-
 from vllm_nemotron_asr_streaming.nemotron_asr.advance import (
     ROW_STATUS_BURST_OVERFLOW,
     ROW_STATUS_ENVELOPE,
@@ -28,9 +27,10 @@ from vllm_nemotron_asr_streaming.nemotron_asr.label_values import (
     FRAME_COLUMN,
     TOKEN_VALUE_NAMES,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified import batched, graphs
-from vllm_nemotron_asr_streaming.parakeet_unified import buffered as B
-from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
+
+from vllm_parakeet_unified import batched, graphs
+from vllm_parakeet_unified import buffered as B
+from vllm_parakeet_unified.serving_config import (
     CARRIER_WIDTH,
     ENVELOPE_HEADER_VALUES,
     GEOMETRY_TABLE,
@@ -119,7 +119,7 @@ def ring_slot(rows: int, index: int = 0) -> Any:
 def reference_step(
     core: Any, pools: dict[str, torch.Tensor], rows: list[Row]
 ) -> SimpleNamespace:
-    """Step 3a's batched step over ``rows``: each geometry group staged by
+    """The reference batched step over ``rows``: each geometry group staged by
     ``batched.stage`` (a group per geometry, in order of first appearance),
     one commit after every group, then the output rules."""
     geometries = tuple(B.Geometry(*g) for g in GEOMETRY_TABLE)

@@ -1,0 +1,161 @@
+# Evidence
+
+Two records were measured on this package: the [installed package on an A40](#the-installed-package-on-an-a40)
+and the [session conformance check](#session-conformance-on-cpu). Every other record was measured before
+this package was split from the
+[Nemotron streaming plugin](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin), where the
+code was the subpackage `vllm_nemotron_asr_streaming/parakeet_unified/`. Commits named in those
+records are that repository's. The split changed imports, registration names and the path that selects the session factory
+and the graphs; it did not change the numerical modules or the graph code.
+
+The A40 results from before the split are published in the descriptions of that repository's pull requests:
+[31](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin/pull/31) for eager serving at
+`3130eef3` and [32](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin/pull/32) for the CUDA
+graphs at `271ab0b0`. The run logs are not public.
+
+No record is a latency or capacity measurement. The check IDs are defined in the
+[specs](intent/parakeet-unified/parakeet-unified-specs.md).
+
+| Checks | Device | Code |
+| --- | --- | --- |
+| [Offline numerics against NeMo](#offline-numerics-against-nemo): OR-1, OR-2 | CPU | branch merged as `e007a5b` |
+| [Buffered streaming against NeMo](#buffered-streaming-against-nemo): OR-3 to OR-7b | CPU | branch merged as `d98ff81` |
+| [Eager serving](#eager-serving-on-an-a40): OR-15, OR-16 | A40 | `3130eef3` |
+| [CUDA graphs](#cuda-graphs-on-an-a40): OR-9c, OR-9d, OR-9e | A40 | `271ab0b0` |
+| [The installed package](#the-installed-package-on-an-a40): the GPU tests, registration and served routes | A40 | this repository, `ad18cf7`; v0.1.0rc1 has the same package code except for the Nemotron pin |
+
+The speech clips are utterances of [LibriSpeech](https://www.openslr.org/12) test-clean (CC BY 4.0). The references come from NeMo
+`fa60262c18` and checkpoint `nvidia/parakeet-unified-en-0.6b` revision `fe53cd88` (SHA-256
+`ec23ed91…1da35b`), on CPU at float32 and batch size 1, with `greedy_batch` decoding, `loop_labels`
+and `max_symbols` 10.
+
+## Offline numerics against NeMo
+
+- Clips: 22 utterances, 20 up to 20 s and 2 longer.
+- Command: `tests/parakeet_unified` with `PARAKEET_UNIFIED_CKPT`, `_CLIPS` and `_REF` set; the
+  references are from `tests/parakeet_unified/make_nemo_reference.py`.
+- Result: 71 passed. The normalized features are bit-equal on every clip. The encoder's valid frames
+  differ by at most 4.35e-6 (absolute) and 6.93e-7 (relative L2). Token IDs are identical on all 22
+  clips.
+
+## Buffered streaming against NeMo
+
+- Reference: NeMo's buffered RNN-T streaming loop at batch size 1 with the attention context set to
+  `[L, C, R]` and a fresh model for each geometry.
+- Clips: the 22 offline clips and 6 edge clips: 1.0 s and 0.3 s (shorter than `C + R`), a length that
+  is not a multiple of 1,280 samples, a file that ends on a call boundary, 10 s of silence, and
+  clipped full-scale audio.
+- Geometries: `(70, 7, 7)`, `(70, 1, 7)`, `(70, 2, 7)`, `(70, 13, 7)`, `(70, 13, 13)` and
+  `(70, 2, 2)`. The other 18 admitted geometries have no NeMo reference; OR-14 compares the batched
+  call with the single-stream call at all 24.
+- Command: `tests/parakeet_unified` with `PARAKEET_UNIFIED_BUFFERED` naming both clip sets and their
+  references from `tests/parakeet_unified/make_nemo_buffered_reference.py`.
+- Result: 266 passed, 168 of them clip and geometry cases. Token IDs are identical in all 168, and so
+  are each call's samples, encoder length, trimmed and decoded frames, and labels. The decoder state
+  and joint projection rebuilt from the page differ from NeMo's by at most 2.86e-6. A live stream that
+  ends on a call boundary drains its right context in one empty final call, and its tokens equal
+  NeMo's file framing on that clip.
+
+### Zero right context
+
+The plugin refuses `R = 0`. NeMo's trace at `(70, 2, 0)` on all 28 clips shows why:
+
+- On every non-final call (1,379 calls), the scalar counter keeps the newest chunk as right context,
+  while the per-stream counter moves it into the chunk.
+- The trim follows the scalar counter, and the decoded length follows the per-stream one. The first
+  chunk is decoded twice, and each later non-final call decodes the chunk before the newest.
+- The final call overlaps the previous decode by one frame (16 clips), two frames (1 clip) or none (11
+  clips). The last two encoder frames are never decoded.
+
+## Eager serving on an A40
+
+One functional run on 2026-12-25 of `tests/parakeet_unified/test_serving_gpu.py` at `3130eef3`.
+
+- Core `pdtgct/vllm` at `fab1cba836`, torch 2.14.0+cu132, one NVIDIA A40, driver 595.112.13.
+- One `AsyncLLM` engine: `--enforce-eager`, asynchronous scheduling, float32, `max_num_seqs` 4,
+  `NVIDIA_TF32_OVERRIDE=0`.
+- Three clips with references at `(70, 7, 7)` and `(70, 13, 13)`: together, each alone at both
+  geometries, four full-window streams at once, and one clip on core's realtime path. The realtime
+  test uses core's realtime serving code in process, not a WebSocket.
+- Result: passed. The 13 streams with a reference (the clips together, alone, and four at once at
+  `(70, 13, 13)`) have the reference's token IDs for every call. The realtime stream's token IDs equal
+  the reference's, and its text equals their decoded text. The four memory streams, also at `(70, 13, 13)`,
+  repeat a clip eight times and have no reference: the test checks that every call and the stream end with `stop`,
+  and uses them for the memory check. Of 59 recorded steps, 2 held rows of both geometries and 11 held 4 full-window
+  rows at `(70, 13, 13)`. The profiling call peaked at 200.7 MiB and the largest step at 198.7 MiB.
+
+## CUDA graphs on an A40
+
+One functional run on 2026-12-26 (UTC) of `tests/parakeet_unified/test_graphs_gpu.py` and
+`test_serving_gpu.py` at `271ab0b0`, with the core, GPU model, driver and clips of the eager run.
+
+- Three engines captured `(70, 7, 7)`, `(70, 13, 13)` and `(70, 7, 13)` at capture sizes 1, 2 and 4:
+  12 cells with the 3 commit cells.
+- Result: 4 passed, none skipped.
+- **OR-9c.** In `compiled-graphed` and in `eager-graphed`, every stream with a reference has the
+  reference's token IDs: per call for the file streams, in total for the realtime stream. The four
+  memory streams and the stream at the uncaptured `(70, 1, 1)` have no reference; the test checks
+  that they end with `stop`. Each engine ran 109 steps with no eager step at a captured geometry. The
+  stream at `(70, 1, 1)` ran 40 group calls eagerly. The stream that changed geometry failed on its
+  second call with the geometry status and on its third, already launched, with the stream-failed
+  status. Block 0 of all six pools was unchanged.
+- **OR-9d.** Over five replay steps the largest floating-point difference was 0.0 for `eager-graphed`
+  and 4.8e-7 for `compiled-graphed`. Integer values were identical.
+- **OR-9e.** On an engine where core estimates graph memory, the profiling capture measured 1,210 MiB
+  for the 12 cells, plus a 64 MiB margin; core's estimate was the same 1,274 MiB, and its budget
+  covered the captures and the step peaks. The workspace is 4.4 MiB.
+
+The graph-memory readings depend on what the process captured before. Each is the fall in free device
+memory during a capture:
+
+| Reading, 12 cells, `compiled-graphed` | Measured |
+| --- | --- |
+| Profiling capture, the first capture in its process | 1,210 MiB |
+| Serving capture, the first capture in its process (an engine with no profiling capture) | 1,210 MiB |
+| Serving capture after a profiling capture in the same process | 280 MiB |
+
+The third reading leaves out memory the process already holds from the profiling capture, so it is not
+what the serving graphs need. The CUDA driver keeps graph memory after the graphs are destroyed and
+reuses it. A later run on this package measured it directly: after the profiling graphs were released,
+930 MiB stayed allocated outside PyTorch's allocator, and the serving capture added nothing outside it.
+
+## The installed package on an A40
+
+One functional run on 2026-12-26 (UTC) of this repository's `ad18cf7`, with the Nemotron plugin at `2336add`,
+`vllm-riva-frontend` v0.5.0rc2 and vLLM core `fab1cba836`, on one A40 with driver 595.112.13. pip installed this
+package from GitHub and resolved the Nemotron plugin through its pin. Both plugins and the frontend were imported from non-editable
+installs, and vLLM core from the image's editable install. The run logs are not public.
+
+v0.1.0rc1 differs from `ad18cf7` only in documentation and in the Nemotron pin, which moved from `2336add` to
+v0.2.0rc4. The package code of those two Nemotron commits is identical.
+
+- `test_graphs_gpu.py`: 3 passed. `test_serving_gpu.py`: 1 passed. `tests/registration`: 43 passed. None
+  was skipped.
+- The README's conversion and `vllm serve` commands, then three LibriSpeech clips of 23 words in total,
+  each streamed at real-time pace, one at a time:
+
+| `VLLM_PLUGINS` | Route | Word errors |
+| --- | --- | --- |
+| `parakeet_unified` | core's `/v1/realtime` | 1 of 23 |
+| `parakeet_unified,riva_frontend` | core's `/v1/realtime` | 1 of 23 |
+| `parakeet_unified,riva_frontend` | Riva `StreamingRecognize` over gRPC | 1 of 23 |
+
+The error is the same on each route: "Hallo" for "Hello". This checks that the routes work. It is not an
+accuracy measurement.
+
+## Session conformance on CPU
+
+This check ran on this package, on 2026-12-26, on CPU. It ran
+the conformance suite of `vllm-riva-frontend` v0.5.0rc2 against the factory that
+`create_session_factory` returns, on a stand-in engine, at `(70, 1, 1)` and at `(70, 7, 7)`. At each
+geometry 70 cases passed and 16 were skipped, because their tests need endpointing, which this model
+does not declare. The adapter was the Nemotron plugin's, changed to build this factory and to use this
+model's input width, call size and locale. It is not in this repository, so the suite here does not repeat
+the check.
+
+## Not measured
+
+- Latency and capacity.
+- The Riva endpoints other than `StreamingRecognize`, among them the file route, with this model on a GPU.
+- The served routes with several clients at once.
+- Precisions other than float32, GPUs other than the A40, and more than four rows in a step on a GPU.

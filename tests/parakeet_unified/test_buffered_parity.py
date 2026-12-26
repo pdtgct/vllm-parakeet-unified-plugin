@@ -96,7 +96,7 @@ def test_reference_sets_are_complete() -> None:
 
 @pytest.fixture(scope="module")
 def model():
-    from vllm_nemotron_asr_streaming.parakeet_unified.model import (
+    from vllm_parakeet_unified.model import (
         ParakeetUnifiedOffline,
     )
 
@@ -109,7 +109,7 @@ def model():
     ids=lambda v: v["id"] if isinstance(v, dict) else str(v).rsplit("/", 1)[-1],
 )
 def test_buffered_parity(model, clips, ref, geometry, clip) -> None:
-    from vllm_nemotron_asr_streaming.parakeet_unified import buffered as B
+    from vllm_parakeet_unified import buffered as B
 
     wav = clips / f"{clip['id']}.wav"
     assert _sha256(wav) == clip["sha256"]
@@ -182,7 +182,8 @@ def test_live_end_on_an_exact_boundary(model, clips, ref, clip) -> None:
     call. For R > 0 the two cannot differ: both decode the same window's
     encoder output, split at a frame boundary."""
     from vllm_nemotron_asr_streaming.nemotron_asr.rnnt import DecodeState
-    from vllm_nemotron_asr_streaming.parakeet_unified import buffered as B
+
+    from vllm_parakeet_unified import buffered as B
 
     samples, _ = soundfile.read(clips / f"{clip['id']}.wav", dtype="float32")
     audio = torch.from_numpy(samples)

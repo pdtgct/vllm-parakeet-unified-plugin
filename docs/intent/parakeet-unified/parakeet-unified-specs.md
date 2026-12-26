@@ -1,0 +1,62 @@
+# Parakeet Unified specs
+
+Design: [high-level design](../../high-level-design.md). Prefix `OR`: each entry is an oracle, a check
+with a stated reference and tolerance. Code and tests cite these IDs. Results are in
+[evidence](../../evidence.md).
+
+IDs with another prefix in this repository (for example `REG-ENG-005`, `TXG-MEM-004`) name specs of the
+[Nemotron streaming plugin](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin/tree/main/docs/intent).
+`OR-13` is not used here.
+
+## Reference
+
+NeMo at `fa60262c18fc7a41f70626ddc7c88ab05da1c644`, checkpoint `nvidia/parakeet-unified-en-0.6b` at
+revision `fe53cd88` (SHA-256 `ec23ed9150c8fde49072c3e2d61678ab903dbcef389d658db833420cbc1da35b`), on
+CPU at float32 and batch size 1, with `greedy_batch` decoding, `loop_labels` true and `max_symbols`
+10. Buffered references use a fresh model for each geometry. `tests/parakeet_unified/make_nemo_reference.py`
+and `make_nemo_buffered_reference.py` write the references.
+
+## Numerics against NeMo (CPU)
+
+| ID | Check | Pass |
+| --- | --- | --- |
+| OR-1 | Offline encoder output, valid frames | maximum absolute difference ≤ 1e-4 on clips up to 20 s; relative L2 ≤ 1e-5 on longer clips |
+| OR-2 | Offline token IDs | identical |
+| OR-3 | Buffered token IDs and each call's samples, lengths and labels at `(70, 7, 7)` | identical |
+| OR-4 | OR-3 at `(70, 1, 7)`, `(70, 2, 7)`, `(70, 13, 7)`, `(70, 13, 13)` and `(70, 2, 2)` | identical |
+| OR-4b | Trace of NeMo at `(70, 2, 0)`: the frames trimmed and decoded per call, and both context counters | recorded; not a pass condition |
+| OR-5 | Decoder state and joint projection after each call, rebuilt from the page by consuming its last label | maximum absolute difference ≤ 1e-5; last label identical |
+| OR-6 | Page size | 501,824 bytes; 440,384 for a page sized for `(70, 7, 7)` alone |
+| OR-7 | OR-3 and OR-4 on edge audio: shorter than `C + R`, not a multiple of 1,280 samples, ending on a call boundary, 10 s of silence, clipped at full scale | identical |
+| OR-7b | A live stream that ends on a call boundary: its empty final call decodes exactly `R` frames, and its tokens equal NeMo's file framing | exact |
+| OR-7c | The most labels a call can emit, at `(70, 13, 13)`, through the call, the step's output and the sampler | 270 labels and one control token, none lost |
+
+## Serving (CPU, on the core build)
+
+| ID | Check | Pass |
+| --- | --- | --- |
+| OR-8 | Interleaved streams, including two geometries in one step, against each stream alone, with one and with two steps in flight | identical tokens |
+| OR-10 | Conversion: every tensor, the filterbank and the window equal the archive's; every label ID but 0 and every reference token sequence decode as the SentencePiece model decodes them; another archive is refused | exact |
+| OR-11 | A converted model served one stream at a time against `buffered_call` and the NeMo references; the session and `transcribe_file` paths; each word's time and confidence | identical tokens and label frames |
+| OR-12 | Failures: each host check, each device check, an exception between two groups | the stream fails alone; its page is unchanged or carries only the failure flag; other streams' tokens are unchanged |
+| OR-14 | The batched call against the single-stream `buffered_call`, for every row and call, at all 24 geometries | labels, counters, window, geometry and flags identical; decoder state within 1e-5 |
+
+ID 0 is SentencePiece's unknown piece. SentencePiece renders it as ` ⁇ `; the converted tokenizer
+marks it special, so core's detokenizer drops it.
+
+## CUDA graphs
+
+| ID | Check | Where | Pass |
+| --- | --- | --- | --- |
+| OR-9a | The group and commit functions, with padded rows, against the reference batched call | CPU | live rows equal; padded rows and block 0 write nothing |
+| OR-9b | The graphed configuration: what the runner accepts and refuses, buffer sizes, capture order, graph-memory accounting; streams through a stand-in graph driver | CPU | as the design states; identical tokens |
+| OR-9c | `compiled-graphed` and `eager-graphed` engines against the references: capture sizes above the group's row count, an uncaptured geometry, and a stream that changes geometry on its second call while its third is already launched | GPU | identical tokens for each stream with a reference; the uncaptured geometry's stream, which has none, ends normally; the changed stream fails on both calls and disturbs no other; block 0 unchanged |
+| OR-9d | Replay against eager execution on scratch pools | GPU | integers identical; floats bit-identical for `eager-graphed`, within 1e-4 for `compiled-graphed` |
+| OR-9e | Graph memory where core estimates it | GPU | margin charged; the serving capture and the step peaks fit core's budget |
+
+## Installed engine
+
+| ID | Check | Where | Pass |
+| --- | --- | --- | --- |
+| OR-15 | One `--enforce-eager` engine: three clips together at two geometries, each alone, and one on core's realtime path | GPU | token IDs equal the references; realtime text equals their decoded text |
+| OR-16 | The profiling call runs the widest call at `--max-num-seqs` rows | CPU for the shape, GPU for the peak | its peak memory is at least that of every serving step |

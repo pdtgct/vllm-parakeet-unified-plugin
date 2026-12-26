@@ -14,12 +14,12 @@ pytest.importorskip("vllm")
 from parakeet_unified.test_buffered_units import _model  # noqa: E402
 from support import parakeet_graph_rig as R  # noqa: E402
 
-from vllm_nemotron_asr_streaming.parakeet_unified import buffered as B  # noqa: E402
-from vllm_nemotron_asr_streaming.parakeet_unified import (  # noqa: E402
+from vllm_parakeet_unified import buffered as B  # noqa: E402
+from vllm_parakeet_unified import (  # noqa: E402
     compiled_encoder as C,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified import graphs  # noqa: E402
-from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (  # noqa: E402
+from vllm_parakeet_unified import graphs  # noqa: E402
+from vllm_parakeet_unified.serving_config import (  # noqa: E402
     GEOMETRY_TABLE,
 )
 

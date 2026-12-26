@@ -20,10 +20,10 @@ import math
 import torch
 from torch import nn
 
-from vllm_nemotron_asr_streaming.parakeet_unified.config import (
+from vllm_parakeet_unified.config import (
     ParakeetUnifiedConfig,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified.masks import (
+from vllm_parakeet_unified.masks import (
     FULL_CONTEXT,
     encoder_masks,
 )

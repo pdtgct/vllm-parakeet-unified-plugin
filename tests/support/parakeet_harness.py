@@ -99,10 +99,10 @@ def write_parakeet_dir(path: Path, *, seed: int = 0, joint_gain: float = 1.0) ->
     from safetensors.torch import save_file
 
     from support.card import _tokenizer_files
-    from vllm_nemotron_asr_streaming.parakeet_unified.model import (
+    from vllm_parakeet_unified.model import (
         ParakeetUnifiedOffline,
     )
-    from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
+    from vllm_parakeet_unified.serving_config import (
         ParakeetUnifiedServingConfig,
     )
 
@@ -162,12 +162,12 @@ def build_vllm_config(
     )
     from vllm.config.compilation import CompilationMode, CUDAGraphMode
 
-    from vllm_nemotron_asr_streaming import register
+    from vllm_parakeet_unified import register
 
     register()
     model_config = ModelConfig(
         model=str(model_dir),
-        config_format="nemotron_asr_streaming",
+        config_format="parakeet_unified",
         hf_overrides=dict(overrides or {}),
         enforce_eager=enforce_eager,
         dtype="float32",
@@ -198,7 +198,7 @@ def build_model(vllm_config: Any, *, load: bool = True) -> Any:
     from safetensors.torch import load_file
     from vllm.config.vllm import set_current_vllm_config
 
-    from vllm_nemotron_asr_streaming.parakeet_unified.serving_model import (
+    from vllm_parakeet_unified.serving_model import (
         ParakeetUnifiedForRNNT,
     )
 

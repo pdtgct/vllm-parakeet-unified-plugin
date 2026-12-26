@@ -10,14 +10,14 @@ rows' staged state to their pages and sets ``FLAG_FAILED`` on the rows that
 failed on the device. The host supplies only what the envelope header told it:
 each row's slot, new-sample count and final flag.
 
-Step 2's :func:`buffered_call` is this call's oracle: for every row they must
-agree on labels, counters, window, stamp and flags, and on ``(h, c)`` within
-1e-5.
+The single-stream :func:`buffered_call` is this call's oracle: for every row
+they must agree on labels, counters, window, stamp and flags, and on
+``(h, c)`` within 1e-5.
 
-``commit`` is step 3a's commit: the reference the graphed commit is tested
-against, and the oracle of those tests. The served commit is
-``graphs.commit_call``, which writes the same pages through predicated
-scatters, so that one recorded function commits any number of live rows.
+``commit`` is the reference the served commit is tested against. The served
+commit, eager and graphed, is ``graphs.commit_call``, which writes the same
+pages through predicated scatters, so that one recorded function commits any
+number of live rows.
 """
 
 from __future__ import annotations
@@ -25,12 +25,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import torch
-
 from vllm_nemotron_asr_streaming.nemotron_asr.rnnt import (
     DecodeState,
     decode_dense_masked_frames,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified.buffered import (
+
+from vllm_parakeet_unified.buffered import (
     DECODED_FRAMES,
     FLAG_ENDED,
     FLAGS,

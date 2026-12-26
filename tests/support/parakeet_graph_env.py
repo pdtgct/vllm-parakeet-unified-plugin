@@ -5,10 +5,10 @@ startup order (``support.txgcap_harness.TxgCoreOrder``) over the fake CUDA
 surface (``support.fake_cuda``).
 
 The configuration is built eager on the CPU platform and then turned into the
-hook configuration, as ``txgcap_harness.build_on_cpu`` does, because the
-CPU platform refuses it. The hook configuration's keys are set on the built
-``hf_config``. The graph driver is the stand-in (a replay calls the recorded
-function) unless ``driver="fake-cuda"``, which records through the fake
+hook configuration, because the CPU platform refuses it. The hook
+configuration's keys are set on the built ``hf_config``. The graph driver is
+the stand-in (a replay calls the recorded function) unless
+``driver="fake-cuda"``, which records through the fake
 ``torch.cuda.CUDAGraph`` (a replay logs only)."""
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from support.txgcap_harness import (
     set_estimate,
     set_scheduler,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified import graphs
+from vllm_parakeet_unified import graphs
 
 
 def hook_configuration(vllm_config: Any) -> None:

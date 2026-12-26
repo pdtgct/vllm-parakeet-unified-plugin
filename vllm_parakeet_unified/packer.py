@@ -18,20 +18,20 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-
-from vllm_nemotron_asr_streaming.parakeet_unified.buffered import (
-    Geometry,
-    plan_call,
-)
-from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
-    CARRIER_WIDTH,
-    ENVELOPE_HEADER_VALUES,
-)
 from vllm_nemotron_asr_streaming.session.packer import (
     ENVELOPE_VERSION,
     HEADER_LIMIT,
     _drain,
     wall_clock_ms,
+)
+
+from vllm_parakeet_unified.buffered import (
+    Geometry,
+    plan_call,
+)
+from vllm_parakeet_unified.serving_config import (
+    CARRIER_WIDTH,
+    ENVELOPE_HEADER_VALUES,
 )
 
 

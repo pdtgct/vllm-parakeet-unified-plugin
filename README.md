@@ -1,0 +1,154 @@
+# vllm-parakeet-unified
+
+An out-of-tree [vLLM](https://github.com/vllm-project/vllm) plugin that serves
+[`nvidia/parakeet-unified-en-0.6b`](https://huggingface.co/nvidia/parakeet-unified-en-0.6b), an
+English RNN-T speech recognition model, as a buffered streaming model. vLLM keeps each stream's
+audio window and decoder state between engine steps.
+
+**Status: pre-release (`0.1.0rc1`).** It needs a vLLM core build that no vLLM release contains; see
+[Requirements](#requirements). The GPU tests and the server
+have run on one A40; [docs/evidence.md](docs/evidence.md) says what was measured.
+
+## Requirements
+
+Python 3.11 or newer, Linux, and an NVIDIA GPU. The GPU tests used one A40; nothing smaller was tried.
+
+Released vLLM does not work. The plugin needs a core build that carries RFC 1 (persistent state as a
+state layer, [vllm#65543](https://github.com/vllm-project/vllm/issues/65543)) and RFC 2 (the endpoint
+plugin lifecycle, [vllm#65545](https://github.com/vllm-project/vllm/issues/65545)). On another build,
+registration stops with an error that names what is missing.
+
+| Component | Version |
+| --- | --- |
+| vLLM core | [`pdtgct/vllm`](https://github.com/pdtgct/vllm), branch `stage2-d4-token-values-20261214`, commit `fab1cba8362a36f888c1fccd2c4e9f6c5b881782`. It is based on upstream commit `842f74fa8dff2c6792bd68b021c92d8fbf2b93bc`, whose precompiled wheel (variant `cu132`) it installs over. |
+| [Nemotron streaming plugin](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin) | The commit in this package's `pyproject.toml`. pip installs it as a dependency. This package uses its RNN-T decoder, state layer and session code. |
+| [`vllm-riva-frontend`](https://github.com/pdtgct/vllm-riva-frontend) | v0.5.0rc2, commit `1f7a89a87dddef521c83a50e36fd95c755414109`. Needed only for the Riva endpoints. |
+
+## Install
+
+Use a fresh virtual environment.
+
+1. Install the core build:
+
+   ```bash
+   git clone --branch stage2-d4-token-values-20261214 --single-branch https://github.com/pdtgct/vllm.git
+   cd vllm
+   git checkout fab1cba8362a36f888c1fccd2c4e9f6c5b881782
+   VLLM_USE_PRECOMPILED=1 \
+   VLLM_PRECOMPILED_WHEEL_COMMIT=842f74fa8dff2c6792bd68b021c92d8fbf2b93bc \
+   VLLM_PRECOMPILED_WHEEL_VARIANT=cu132 \
+       pip install -e .
+   cd ..
+   ```
+
+2. Install this plugin. pip also installs the Nemotron streaming plugin at the pinned commit:
+
+   ```bash
+   pip install "git+https://github.com/pdtgct/vllm-parakeet-unified-plugin.git@v0.1.0rc1"
+   ```
+
+3. For the Riva endpoints, install the frontend:
+
+   ```bash
+   pip install "git+https://github.com/pdtgct/vllm-riva-frontend.git@1f7a89a87dddef521c83a50e36fd95c755414109"
+   ```
+
+Neither plugin is on PyPI, which does not accept a package with a direct git dependency.
+
+## Convert the checkpoint
+
+The server loads a directory that the converter writes from the published `.nemo` archive. The
+converter accepts that archive only, by its SHA-256.
+
+```bash
+hf download nvidia/parakeet-unified-en-0.6b parakeet-unified-en-0.6b.nemo \
+    --revision fe53cd885760c96b6a5f51a0bfd362cb4584a98b --local-dir .
+python -m vllm_parakeet_unified.convert parakeet-unified-en-0.6b.nemo ./parakeet-unified-converted
+```
+
+## Serve
+
+```bash
+VLLM_PLUGINS=parakeet_unified \
+vllm serve ./parakeet-unified-converted \
+    --dtype float32 \
+    --config-format parakeet_unified \
+    --tokenizer-mode parakeet_unified \
+    --max-model-len 2048 \
+    --max-num-seqs 4
+```
+
+Live streams use core's `/v1/realtime` WebSocket. Clients send the model name that `GET /v1/models` returns;
+with this command it is `./parakeet-unified-converted`.
+
+`VLLM_PLUGINS` lists the plugins that vLLM loads:
+
+| The environment serves | `VLLM_PLUGINS` |
+| --- | --- |
+| Parakeet Unified on core's routes | `parakeet_unified` |
+| Parakeet Unified on core's routes and the Riva endpoints | `parakeet_unified,riva_frontend` |
+| Either Parakeet Unified or Nemotron streaming, with the Riva endpoints | `nemotron_asr_streaming,parakeet_unified,riva_frontend` |
+
+One server process serves one model. `parakeet_unified` does not need `nemotron_asr_streaming` in the
+list. The Riva frontend's README gives the endpoints and the options that enable them.
+
+### Options
+
+- `--hf-overrides '{"default_geometry": [70, 2, 2]}'` sets the server's geometry: left context, chunk
+  and right context, in frames of 80 ms. The default is `[70, 7, 7]`.
+- Without `--enforce-eager`, the server compiles the encoder and captures CUDA graphs at startup, for
+  its default geometry. `--enforce-eager` disables both.
+- `parakeet_execution_arm`, `captured_geometries` and `encoder_capture_sizes`, also in
+  `--hf-overrides`, control the capture. The [design](docs/high-level-design.md#cuda-graphs) describes
+  them.
+
+## Limits
+
+- Serving is float32 only.
+- A server runs every stream at one geometry. It admits the 24 geometries with left context 70, chunk 1,
+  2, 7 or 13, and right context 1, 2, 3, 4, 7 or 13. A right context of 0 is refused.
+- No endpointing: a stream produces one final transcript, when it ends.
+- Core's `POST /v1/audio/transcriptions` is refused. The Riva frontend's file route accepts whole files.
+- English only, and only the published checkpoint.
+- No latency or capacity has been measured.
+- The served routes have been checked with three short clips, one at a time, not under load.
+
+## Documentation
+
+- [High-level design](docs/high-level-design.md)
+- [Specs](docs/intent/parakeet-unified/parakeet-unified-specs.md): the checks, their references and
+  tolerances
+- [Evidence](docs/evidence.md): what has been measured
+
+## Tests
+
+With the core build installed, from a checkout of this repository, and with pip 25.1 or newer (the first
+version with `--group`):
+
+```bash
+pip install -e . --group test
+pytest
+```
+
+`pip install -e .` matters: the registration tests load both plugins through their installed entry
+points. The suite runs on CPU. These tests skip unless their input exists:
+
+| Tests | Need |
+| --- | --- |
+| Conversion, and serving against NeMo's token IDs | `PARAKEET_UNIFIED_CKPT` (the `.nemo` archive), `PARAKEET_UNIFIED_FRAMES` |
+| Offline and buffered numerics against NeMo | `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_CLIPS`, `PARAKEET_UNIFIED_REF`, `PARAKEET_UNIFIED_BUFFERED` |
+| Single modules against NeMo's | NeMo in the environment |
+| `test_serving_gpu.py`, `test_graphs_gpu.py` | A CUDA device, `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_FRAMES` |
+
+`tests/conftest.py` gives each variable's format. The two `make_nemo_*.py` scripts in
+`tests/parakeet_unified/` write the references, in an environment with NeMo.
+
+## History
+
+This package began as a subpackage of the Nemotron streaming plugin. Its git history before the split was
+filtered from that repository's, so pull request numbers in merge messages (`#30` to `#32`) refer to that
+repository. The filtered commits are not signed; the originals there are.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The model weights have NVIDIA's own license.
