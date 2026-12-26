@@ -108,9 +108,10 @@ list. The Riva frontend's README gives the endpoints and the options that enable
   them.
 - `--hf-overrides '{"experimental_encoder_compute_dtype": "float16"}'` holds the encoder's weights at float16
   and computes the encoder at float16. This option is **experimental** and off by default: the default is
-  `"float32"`. It has not been measured on a GPU, neither for accuracy nor for speed. Keep `--dtype float32`:
-  the features, the decoder and the stream's state stay at float32. The
-  [design](docs/high-level-design.md#encoder-precision) describes it.
+  `"float32"`. On one A40 it served at least 120 real-time streams within the limits where float32 served 40, with
+  the same word error rate ([evidence](docs/evidence.md#the-float16-encoder-on-an-a40)). It has been measured on
+  that one GPU, with short read speech at the default geometry. Keep `--dtype float32`: the features, the decoder
+  and the stream's state stay at float32. The [design](docs/high-level-design.md#encoder-precision) describes it.
 
 ## Limits
 
@@ -126,7 +127,8 @@ list. The Riva frontend's README gives the endpoints and the options that enable
   as the H100, so set the option there. The [design](docs/high-level-design.md#limits) gives the cause.
 - Capacity is measured on one A40 only: with the command above, 40 real-time streams at the default
   geometry, with 95% of final transcripts within 560 ms of the final commit ([evidence](docs/evidence.md#latency-and-capacity-on-an-a40)).
-- The Riva endpoints have been checked with three short clips, one at a time, not under load.
+- Of the Riva endpoints, only the two that take whole files have been measured under load
+  ([evidence](docs/evidence.md#whole-files-on-an-a40)). Streaming over them was checked with three short clips, one at a time.
 
 ## Documentation
 
