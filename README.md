@@ -6,9 +6,8 @@ English RNN-T speech recognition model, as a buffered streaming model. vLLM keep
 audio window and decoder state between engine steps.
 
 **Status: pre-release (`0.1.0rc1`).** It needs a vLLM core build that no vLLM release contains; see
-[Requirements](#requirements). The tests of this package have run on CPU only. GPU results exist for
-the same model code before it moved to this package; [docs/evidence.md](docs/evidence.md) says what
-was measured and on which code.
+[Requirements](#requirements). The GPU tests and the server
+have run on one A40; [docs/evidence.md](docs/evidence.md) says what was measured.
 
 ## Requirements
 
@@ -79,9 +78,8 @@ vllm serve ./parakeet-unified-converted \
     --max-num-seqs 4
 ```
 
-The model implements core's realtime interface, so core's `/v1/realtime` WebSocket route is the one for
-live streams. This command and that route have not been run with this model: the GPU tests called core's
-realtime serving code in process.
+Live streams use core's `/v1/realtime` WebSocket. Clients send the model name that `GET /v1/models` returns;
+with this command it is `./parakeet-unified-converted`.
 
 `VLLM_PLUGINS` lists the plugins that vLLM loads:
 
@@ -113,8 +111,7 @@ list. The Riva frontend's README gives the endpoints and the options that enable
 - Core's `POST /v1/audio/transcriptions` is refused. The Riva frontend's file route accepts whole files.
 - English only, and only the published checkpoint.
 - No latency or capacity has been measured.
-- No GPU test has run on this package since it became separate, and its Riva endpoints have been tested
-  only as far as the session interface, on CPU ([evidence](docs/evidence.md#session-conformance-on-cpu)).
+- The served routes have been checked with three short clips, one at a time, not under load.
 
 ## Documentation
 

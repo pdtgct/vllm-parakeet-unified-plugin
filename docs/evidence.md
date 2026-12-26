@@ -1,14 +1,14 @@
 # Evidence
 
-**No GPU test has run on this package.** Every record below, except the
-[session conformance check](#session-conformance-on-cpu), was measured before this package was split
-from the
+Two records were measured on this package: the [installed package on an A40](#the-installed-package-on-an-a40)
+and the [session conformance check](#session-conformance-on-cpu). Every other record was measured before
+this package was split from the
 [Nemotron streaming plugin](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin), where the
-code was the subpackage `vllm_nemotron_asr_streaming/parakeet_unified/`. Commits named here are that
-repository's. The split changed imports, registration names and the path that selects the session factory
+code was the subpackage `vllm_nemotron_asr_streaming/parakeet_unified/`. Commits named in those
+records are that repository's. The split changed imports, registration names and the path that selects the session factory
 and the graphs; it did not change the numerical modules or the graph code.
 
-The A40 results are published in the descriptions of that repository's pull requests:
+The A40 results from before the split are published in the descriptions of that repository's pull requests:
 [31](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin/pull/31) for eager serving at
 `3130eef3` and [32](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin/pull/32) for the CUDA
 graphs at `271ab0b0`. The run logs are not public.
@@ -22,6 +22,7 @@ No record is a latency or capacity measurement. The check IDs are defined in the
 | [Buffered streaming against NeMo](#buffered-streaming-against-nemo): OR-3 to OR-7b | CPU | branch merged as `d98ff81` |
 | [Eager serving](#eager-serving-on-an-a40): OR-15, OR-16 | A40 | `3130eef3` |
 | [CUDA graphs](#cuda-graphs-on-an-a40): OR-9c, OR-9d, OR-9e | A40 | `271ab0b0` |
+| [The installed package](#the-installed-package-on-an-a40): the GPU tests, registration and served routes | A40 | this repository, `ad18cf7` |
 
 The speech clips are utterances of [LibriSpeech](https://www.openslr.org/12) test-clean (CC BY 4.0). The references come from NeMo
 `fa60262c18` and checkpoint `nvidia/parakeet-unified-en-0.6b` revision `fe53cd88` (SHA-256
@@ -115,12 +116,33 @@ memory during a capture:
 
 The third reading leaves out memory the process already holds from the profiling capture, so it is not
 what the serving graphs need. The CUDA driver keeps graph memory after the graphs are destroyed and
-reuses it. That was measured directly for the Nemotron model and is inferred here from the three
-readings.
+reuses it. A later run on this package measured it directly: after the profiling graphs were released,
+930 MiB stayed allocated outside PyTorch's allocator, and the serving capture added nothing outside it.
+
+## The installed package on an A40
+
+One functional run on 2026-12-26 (UTC) of this repository's `ad18cf7`, with the Nemotron plugin at `2336add`,
+`vllm-riva-frontend` v0.5.0rc2 and vLLM core `fab1cba836`, on one A40 with driver 595.112.13. pip installed this
+package from GitHub and resolved the Nemotron plugin through its pin; no source tree was on the import
+path. The run logs are not public.
+
+- `test_graphs_gpu.py`: 3 passed. `test_serving_gpu.py`: 1 passed. `tests/registration`: 43 passed. None
+  was skipped.
+- The README's conversion and `vllm serve` commands, then three LibriSpeech clips of 23 words in total,
+  each streamed at real-time pace, one at a time:
+
+| `VLLM_PLUGINS` | Route | Word errors |
+| --- | --- | --- |
+| `parakeet_unified` | core's `/v1/realtime` | 1 of 23 |
+| `parakeet_unified,riva_frontend` | core's `/v1/realtime` | 1 of 23 |
+| `parakeet_unified,riva_frontend` | Riva `StreamingRecognize` over gRPC | 1 of 23 |
+
+The error is the same on each route: "Hallo" for "Hello". This checks that the routes work. It is not an
+accuracy measurement.
 
 ## Session conformance on CPU
 
-The exception to the statement at the top: this check ran on this package, on 2026-12-26, on CPU. It ran
+This check ran on this package, on 2026-12-26, on CPU. It ran
 the conformance suite of `vllm-riva-frontend` v0.5.0rc2 against the factory that
 `create_session_factory` returns, on a stand-in engine, at `(70, 1, 1)` and at `(70, 7, 7)`. At each
 geometry 70 cases passed and 16 were skipped, because their tests need endpointing, which this model
@@ -130,10 +152,7 @@ the check.
 
 ## Not measured
 
-- Any GPU test of this package after the split.
 - Latency and capacity.
-- The Riva endpoints with this model, on any device. On CPU, the frontend accepts this plugin's session
-  factory, and the factory passes the frontend's session conformance suite as described
-  [above](#session-conformance-on-cpu).
-- `vllm serve` with this model, and core's `/v1/realtime` over a WebSocket.
+- The Riva endpoints other than `StreamingRecognize`, among them the file route, with this model on a GPU.
+- The served routes with several clients at once.
 - Precisions other than float32, GPUs other than the A40, and more than four rows in a step on a GPU.
