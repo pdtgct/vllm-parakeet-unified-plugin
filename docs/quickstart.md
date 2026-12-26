@@ -215,11 +215,10 @@ describes its other endpoints and options.
 
 ## What has been checked
 
-The conversion command and both serve commands ran on one A40. Three short clips, streamed one at a time over
-`/v1/realtime` and over gRPC `StreamingRecognize`, returned the expected text except for one word of 23
-([evidence](evidence.md#the-installed-package-on-an-a40)). That run used its own clients and a prebuilt vLLM
-environment, so step 1's vLLM build commands and the two client commands on this page have not been run as
-written.
+Every command on this page ran as written on one A40, in an empty environment, except the `ffmpeg` example and the
+plugin's version, which was this release's commit because the tag did not exist yet. Both clients returned the
+clip's exact words ([evidence](evidence.md#the-quick-start-on-an-a40)). The install took five minutes, the first server start
+three and a half, and the second under two.
 
 With step 3's options, an earlier commit served 40 real-time streams over `/v1/realtime` on one A40, with 95% of
 final transcripts within 560 ms ([evidence](evidence.md#latency-and-capacity-on-an-a40)).
