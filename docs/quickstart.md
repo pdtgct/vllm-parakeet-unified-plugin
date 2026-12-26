@@ -3,7 +3,8 @@
 This page installs `vllm-parakeet-unified` v0.1.0rc2, converts the published
 [`nvidia/parakeet-unified-en-0.6b`](https://huggingface.co/nvidia/parakeet-unified-en-0.6b) checkpoint,
 serves it from one `vllm serve` process, and streams a WAV file to it. The first five steps use vLLM's own
-`/v1/realtime` WebSocket. The last, optional, step adds the Riva endpoints.
+`/v1/realtime` WebSocket. Step 6 adds the Riva endpoints. Step 7 starts a server that transcribes whole files
+instead of live streams.
 
 To serve NVIDIA's cache-aware streaming model instead, use the
 [Nemotron quick start](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin/blob/main/docs/quickstart.md).
@@ -162,10 +163,9 @@ the first text needs at least 1.12 s of it: at the default geometry the model de
 and looks 560 ms ahead. When the stream ends, the model decodes whatever audio remains, so a shorter file works.
 A stream has one final transcript, when it ends, because the model does not detect the end of an utterance.
 
-vLLM's `POST /v1/audio/transcriptions` refuses this model. Whole files go through the Riva frontend's file
-route, `POST /plugins/riva/v1/audio/transcriptions` (step 6).
+This server refuses vLLM's `POST /v1/audio/transcriptions`. To transcribe files, use the server of step 7.
 
-## 6. Add the Riva endpoints (optional)
+## 6. Add the Riva endpoints
 
 [`vllm-riva-frontend`](https://github.com/pdtgct/vllm-riva-frontend) adds Riva gRPC, the Riva Realtime
 WebSocket and a file route to the same server process. Stop the server, install the frontend in the same
@@ -213,9 +213,107 @@ python python-clients/scripts/asr/transcribe_file.py \
 The frontend's [deployment guide](https://github.com/pdtgct/vllm-riva-frontend/blob/v0.5.0rc2/docs/deployment.md)
 describes its other endpoints and options.
 
+## 7. Transcribe whole files
+
+The server above transcribes audio while it arrives, from a short window of recent audio. For recorded files the
+same converted checkpoint has a second mode. It encodes each file once with full context, which is the model's
+offline mode, and decodes many files together. A server runs one mode: this one refuses live streams.
+
+This mode is newer than plugin release v0.1.0rc2 and frontend release v0.5.0rc2, which steps 1 and 6 install. Until
+both have a new release, install the commits that were measured, in the server's environment. The version numbers
+did not change, so pip replaces the packages only with `--force-reinstall`:
+
+```bash
+pip install --force-reinstall --no-deps \
+    "git+https://github.com/pdtgct/vllm-parakeet-unified-plugin.git@abdbdc9b5a0bc9191428560e3c061540e3b7c78c" \
+    "git+https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin.git@7ed1a634c2b4056e1ab6f78c2cabc91f471d181b" \
+    "git+https://github.com/pdtgct/vllm-riva-frontend.git@3bb8b64d707baebc1195d9b92f381ee0ba6610d2"
+```
+
+With frontend v0.5.0rc2, vLLM does not load the frontend on a server without live streams, and says so in its log;
+only vLLM's own file route works there. Stop the server and start this one:
+
+```bash
+VLLM_PLUGINS=parakeet_unified,riva_frontend \
+vllm serve ./parakeet-unified-converted \
+    --hf-overrides '{"architectures": ["ParakeetUnifiedWholeFileForRNNT"]}' \
+    --dtype float32 \
+    --config-format parakeet_unified \
+    --tokenizer-mode parakeet_unified \
+    --no-enable-chunked-prefill \
+    --max-num-batched-tokens 24576 \
+    --max-model-len 7600 \
+    --max-num-seqs 66 \
+    --num-gpu-blocks-override 67 \
+    --shutdown-timeout 60 \
+    --endpoint-plugin-drain-timeout 50 \
+    --additional-config '{"riva_frontend": {"grpc_bind": "127.0.0.1:50051", "max_concurrent_files": 64, "max_file_owners": 66, "load_shed_max_sessions": 67}}'
+```
+
+`--hf-overrides` selects the mode. The numbers belong together:
+
+- `--max-num-batched-tokens` sizes a step. A file takes one token per 80 ms, so a step holds 65 files of 30 s, 36
+  of 54 s or 3 of 600 s.
+- `--max-model-len` holds the longest file, 600 s.
+- `--max-num-seqs` is the number of files the server accepts at once, and `--num-gpu-blocks-override` is one more.
+- `max_concurrent_files` is the number of files the frontend runs at once. It must be below `--max-num-seqs`, and
+  the difference stays free for vLLM's own route. Up to `max_file_owners` files are held, and
+  `load_shed_max_sessions` must be above that.
+
+The first start compiles the encoder for seven file lengths, which took 13 minutes on an A40. Later starts reuse
+the result and took about two. The server is ready when the two commands of step 6 succeed.
+
+Transcribe a file in any of three ways. The first two are the frontend's: Riva gRPC `Recognize`, here with
+NVIDIA's public client from step 6, and the frontend's file route.
+
+```bash
+python python-clients/scripts/asr/transcribe_file_offline.py \
+    --server localhost:50051 \
+    --model-name ./parakeet-unified-converted \
+    --language-code en-US \
+    --automatic-punctuation \
+    --input-file sample.wav
+```
+
+```bash
+curl -s localhost:8000/plugins/riva/v1/audio/transcriptions \
+    -F model=./parakeet-unified-converted \
+    -F file=@sample.wav
+```
+
+The third is vLLM's own route:
+
+```bash
+curl -s localhost:8000/v1/audio/transcriptions \
+    -F model=./parakeet-unified-converted \
+    -F file=@sample.wav
+```
+
+Prefer the frontend's routes for clients you do not control. The frontend queues files above
+`max_concurrent_files` for up to 30 s; vLLM's own route does not queue, and answers 503 when the server is full.
+A transcript is complete or an error: a client's token limit does not
+shorten it.
+
+On one A40, 32 clients that sent 54-second files got 496 seconds of audio transcribed in each second. The word
+error rate on LibriSpeech test-clean was 1.62%, the same as NeMo's offline mode. The [evidence](evidence.md#the-whole-file-mode-on-an-a40)
+has other file lengths and loads. The experimental option `"experimental_encoder_compute_dtype": "float16"`,
+added to `--hf-overrides`, raised the 496 to 845 with the same word error rate.
+
+A file has vLLM's default limits, and the first one reached applies:
+
+| Limit | Default | Variable |
+| --- | --- | --- |
+| Upload | 25 MiB | `VLLM_MAX_AUDIO_CLIP_FILESIZE_MB` |
+| Duration | 600 s | `VLLM_MAX_AUDIO_DECODE_DURATION_S` |
+| Decoded audio, as 32-bit samples of every channel | 256 MiB | `VLLM_MAX_AUDIO_DECODE_BYTES` |
+
+600 s of 16 kHz mono 16-bit WAV is 19 MB, so such a file reaches the duration limit first. The model takes no
+more than 600 s either, so the server refuses to start with a longer duration limit. The frontend has upload and
+duration limits of its own, described in its deployment guide.
+
 ## What has been checked
 
-Every command on this page ran as written on one A40, in an empty environment, except the `ffmpeg` example and the
+Every command of steps 1 to 6 ran as written on one A40, in an empty environment, except the `ffmpeg` example and the
 plugin's version, which was this release's commit because the tag did not exist yet. Both clients returned the
 clip's exact words ([evidence](evidence.md#the-quick-start-on-an-a40)). The install took five minutes, the first server start
 three and a half, and the second under two.
@@ -223,9 +321,13 @@ three and a half, and the second under two.
 With step 3's options, an earlier commit served 40 real-time streams over `/v1/realtime` on one A40, with 95% of
 final transcripts within 560 ms ([evidence](evidence.md#latency-and-capacity-on-an-a40)).
 
-The frontend's two endpoints for whole files were measured with this release on one A40
-([evidence](evidence.md#whole-files-on-an-a40)). Apart from these two and `StreamingRecognize`, the Riva
+The frontend's two endpoints for whole files were measured on one A40, with the live server
+([evidence](evidence.md#whole-files-on-an-a40)) and with the server of step 7. Apart from these two and `StreamingRecognize`, the Riva
 endpoints have not been run with this model on a GPU, and no test has streamed for several clients at once over the Riva endpoints.
+
+The server of step 7 ran on one A40 with the command above, plus per-step logging. All three routes transcribed
+LibriSpeech test-clean there, called by a benchmark client instead of the commands of step 7
+([evidence](evidence.md#the-whole-file-mode-on-an-a40)).
 
 ## Next
 

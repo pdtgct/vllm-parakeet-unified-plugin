@@ -19,12 +19,17 @@ without it.
 * ``PARAKEET_UNIFIED_CLIPS`` and ``PARAKEET_UNIFIED_REF``: a directory with
   ``manifest.json`` and the clips, and the directory
   ``make_nemo_reference.py`` wrote.
+* ``PARAKEET_UNIFIED_FILES``: ``REFERENCES=AUDIO_DIR``, a larger set of whole
+  files with NeMo's offline token IDs; ``PARAKEET_UNIFIED_FILES_COUNT`` files
+  of it are used, 64 by default. ``test_whole_file_parity`` gives the format.
 * ``PARAKEET_UNIFIED_BUFFERED``: ``CLIPS_DIR=REF_DIR`` pairs separated by
   ``:``, with references from ``make_nemo_buffered_reference.py``.
 * ``PARAKEET_UNIFIED_SIZE_REFERENCE``: the file ``make_size_reference.py``
   wrote (about 6 MB, so it is not in the repository).
 * ``PARAKEET_UNIFIED_EVIDENCE``: optional; a directory in which the GPU tests
   leave their requests, replies and logs.
+* ``PARAKEET_UNIFIED_ENGINE_SECONDS``: optional; the longest run of one engine
+  of ``test_whole_file_gpu``, 3600 by default.
 """
 
 from __future__ import annotations

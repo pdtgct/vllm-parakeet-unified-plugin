@@ -4,12 +4,12 @@
 ``register`` is the ``vllm.general_plugins`` entry point. Importing this package
 does not import vLLM, torch or the Nemotron plugin.
 
-The model registry names the model class through this package,
+The model registry names both model classes through this package, for example
 ``vllm_parakeet_unified:ParakeetUnifiedForRNNT``. Core keys its model-info cache
 on a hash of the referenced module's file, and for a package's ``__init__.py``
 the hash covers every module of the package, so a changed class setting (or a
 moved Nemotron pin, ``_nemotron_pin``) invalidates the entry. The package
-resolves the class on first access (:func:`__getattr__`), so importing it still
+resolves a class on first access (:func:`__getattr__`), so importing it still
 imports no model module.
 """
 
@@ -18,12 +18,16 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from .identity import ARCHITECTURE
+from .identity import ARCHITECTURE, WHOLE_FILE_ARCHITECTURE
 from .plugin import register
 
 __all__ = ["ARCHITECTURE", "create_session_factory", "register"]
 
-_MODEL_CLASS = "ParakeetUnifiedForRNNT"
+#: Each model class and its module.
+_MODEL_CLASSES = {
+    "ParakeetUnifiedForRNNT": "serving_model",
+    "ParakeetUnifiedWholeFileForRNNT": "whole_file_serving",
+}
 
 
 def _place_logger_under_vllm() -> None:
@@ -47,16 +51,21 @@ _place_logger_under_vllm()
 
 def create_session_factory(engine_client: Any, model_config: Any):
     """``vllm_riva_frontend.session_factories`` entry point: the session factory
-    for a served Parakeet Unified model, else ``None``.
+    for a served Parakeet Unified model, else ``None``. The whole-file mode gets
+    a factory that refuses live streams.
 
     The frontend calls every installed factory entry point whichever plugins
     ``VLLM_PLUGINS`` names and requires exactly one to accept, so this decides
     from the model configuration alone and imports nothing else (not numpy, not
-    the Nemotron plugin) before it knows the model is this architecture's."""
+    the Nemotron plugin) before it knows the model is this plugin's."""
     architecture = getattr(model_config, "architecture", None)
     if not architecture:
         names = getattr(model_config, "architectures", None) or ()
         architecture = next(iter(names), None)
+    if architecture == WHOLE_FILE_ARCHITECTURE:
+        from .whole_file_session import WholeFileSessionFactory
+
+        return WholeFileSessionFactory(model_config.hf_config)
     if architecture != ARCHITECTURE:
         return None
     from vllm_nemotron_asr_streaming.session.factory import build_session_factory
@@ -67,10 +76,11 @@ def create_session_factory(engine_client: Any, model_config: Any):
 
 
 def __getattr__(name: str) -> Any:
-    """The model class, imported from ``.serving_model`` on first access; any
-    other missing attribute raises ``AttributeError``."""
-    if name == _MODEL_CLASS:
-        from .serving_model import ParakeetUnifiedForRNNT
+    """A model class, imported from its module on first access; any other
+    missing attribute raises ``AttributeError``."""
+    module = _MODEL_CLASSES.get(name)
+    if module is not None:
+        from importlib import import_module
 
-        return ParakeetUnifiedForRNNT
+        return getattr(import_module(f".{module}", __name__), name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

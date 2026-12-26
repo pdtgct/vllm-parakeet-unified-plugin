@@ -2,8 +2,11 @@
 
 An out-of-tree [vLLM](https://github.com/vllm-project/vllm) plugin that serves
 [`nvidia/parakeet-unified-en-0.6b`](https://huggingface.co/nvidia/parakeet-unified-en-0.6b), an
-English RNN-T speech recognition model, as a buffered streaming model. vLLM keeps each stream's
-audio window and decoder state between engine steps.
+English RNN-T speech recognition model. A server runs one of two modes:
+
+- **live** (the default): buffered streaming. vLLM keeps each stream's audio window and decoder state
+  between engine steps.
+- **whole files**: each file is encoded once with full context, and many files are decoded together.
 
 **Status: pre-release (`0.1.0rc2`).** It needs a vLLM core build that no vLLM release contains; see
 [Requirements](#requirements). The GPU tests and the server
@@ -22,7 +25,7 @@ registration stops with an error that names what is missing.
 | --- | --- |
 | vLLM core | [`pdtgct/vllm`](https://github.com/pdtgct/vllm), branch `stage2-d4-token-values-20261214`, commit `fab1cba8362a36f888c1fccd2c4e9f6c5b881782`. It is based on upstream commit `842f74fa8dff2c6792bd68b021c92d8fbf2b93bc`, whose precompiled wheel (variant `cu132`) it installs over. |
 | [Nemotron streaming plugin](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin) | The commit in this package's `pyproject.toml`. pip installs it as a dependency. This package uses its RNN-T decoder, state layer and session code. |
-| [`vllm-riva-frontend`](https://github.com/pdtgct/vllm-riva-frontend) | v0.5.0rc2, commit `1f7a89a87dddef521c83a50e36fd95c755414109`. Needed only for the Riva endpoints. |
+| [`vllm-riva-frontend`](https://github.com/pdtgct/vllm-riva-frontend) | v0.5.0rc2, commit `1f7a89a87dddef521c83a50e36fd95c755414109`. Needed only for the Riva endpoints. The whole-file mode needs a later commit, which the [quick start](docs/quickstart.md#7-transcribe-whole-files) names. |
 
 ## Quick start
 
@@ -97,7 +100,19 @@ with this command it is `./parakeet-unified-converted`.
 One server process serves one model. `parakeet_unified` does not need `nemotron_asr_streaming` in the
 list. The Riva frontend's README gives the endpoints and the options that enable them.
 
+### Whole files
+
+`--hf-overrides '{"architectures": ["ParakeetUnifiedWholeFileForRNNT"]}'` serves the same converted
+directory in the whole-file mode. This mode is newer than v0.1.0rc2. The
+[quick start](docs/quickstart.md#7-transcribe-whole-files) names the commits to install and has the complete
+command, whose other numbers this mode needs too. A file reaches it through core's
+`POST /v1/audio/transcriptions` or, with a frontend release after v0.5.0rc2, through the frontend's
+`Recognize` and `POST /plugins/riva/v1/audio/transcriptions`. The
+[design](docs/high-level-design.md#whole-files) describes it.
+
 ### Options
+
+Those that name a geometry or a capture size are for the live mode; the whole-file mode refuses them.
 
 - `--hf-overrides '{"default_geometry": [70, 2, 2]}'` sets the server's geometry: left context, chunk
   and right context, in frames of 80 ms. The default is `[70, 7, 7]`.
@@ -108,21 +123,29 @@ list. The Riva frontend's README gives the endpoints and the options that enable
   them.
 - `--hf-overrides '{"experimental_encoder_compute_dtype": "float16"}'` holds the encoder's weights at float16
   and computes the encoder at float16. This option is **experimental** and newer than v0.1.0rc2: to use it, install
-  the plugin from commit `f08190d5ede820a133294640544b834ff03bc9fc` in place of the tag. It is off by default: the default is
+  the plugin from commit `f08190d5ede820a133294640544b834ff03bc9fc` in place of the tag. For whole files, install the later
+  commit that step 7 of the quick start names instead. The option is off by default: the default is
   `"float32"`. On one A40 it served at least 120 real-time streams within the limits where float32 served 40, with
-  the same word error rate ([evidence](docs/evidence.md#the-float16-encoder-on-an-a40)). It has been measured on
-  that one GPU, with short read speech at the default geometry. Keep `--dtype float32`: the features, the decoder
+  the same word error rate ([evidence](docs/evidence.md#the-float16-encoder-on-an-a40)). In the whole-file mode it
+  raised 496 times real time to 845. It has been measured on one A40 at a time, with read speech, and in the live
+  mode at the default geometry only. Keep `--dtype float32`: the features, the decoder
   and the stream's state stay at float32. The [design](docs/high-level-design.md#encoder-precision) describes it.
 
 ## Limits
 
+Both modes:
+
 - Serving is float32, except for the encoder with the experimental option above. `--dtype` accepts only
   `float32`.
+- English only, and only the published checkpoint.
+
+Live:
+
 - A server runs every stream at one geometry. It admits the 24 geometries with left context 70, chunk 1,
   2, 7 or 13, and right context 1, 2, 3, 4, 7 or 13. A right context of 0 is refused.
 - No endpointing: a stream produces one final transcript, when it ends.
-- Core's `POST /v1/audio/transcriptions` is refused. The Riva frontend's file route accepts whole files.
-- English only, and only the published checkpoint.
+- Core's `POST /v1/audio/transcriptions` is refused. The Riva frontend's file route accepts whole files,
+  which it streams through the live model.
 - With the compiled encoder, the default, the server refuses `--max-num-seqs` above 388 at the default
   geometry, and above 340 at the widest, `[70, 13, 13]`. vLLM's own default is 1024 on large GPUs such
   as the H100, so set the option there. The [design](docs/high-level-design.md#limits) gives the cause.
@@ -130,6 +153,18 @@ list. The Riva frontend's README gives the endpoints and the options that enable
   geometry, with 95% of final transcripts within 560 ms of the final commit ([evidence](docs/evidence.md#latency-and-capacity-on-an-a40)).
 - Of the Riva endpoints, only the two that take whole files have been measured under load
   ([evidence](docs/evidence.md#whole-files-on-an-a40)). Streaming over them was checked with three short clips, one at a time.
+
+Whole files:
+
+- Files have vLLM's default limits: an upload of 25 MiB, 600 s of audio and 256 MiB decoded, whichever is
+  reached first. 600 s is also the model's own limit: the server does not start with
+  `VLLM_MAX_AUDIO_DECODE_DURATION_S` above it.
+- Live streams are refused.
+- The response is text. Word times, prompts, word boosting and translation are refused.
+- `--num-gpu-blocks-override` is required, at one more than `--max-num-seqs` or higher.
+- Speed and accuracy are measured on one A40 only, with read speech: 496 times real time with 32 files of 54 s at
+  once, and NeMo's offline word error rate on LibriSpeech test-clean
+  ([evidence](docs/evidence.md#the-whole-file-mode-on-an-a40)).
 
 ## Documentation
 
@@ -157,6 +192,9 @@ points. The suite runs on CPU. These tests skip unless their input exists:
 | Conversion, and serving against NeMo's token IDs | `PARAKEET_UNIFIED_CKPT` (the `.nemo` archive), `PARAKEET_UNIFIED_FRAMES` |
 | Offline and buffered numerics against NeMo | `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_CLIPS`, `PARAKEET_UNIFIED_REF`, `PARAKEET_UNIFIED_BUFFERED` |
 | Single modules against NeMo's | NeMo in the environment |
+| Whole files against NeMo's token IDs | `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_CLIPS`, `PARAKEET_UNIFIED_REF`; a larger set with `PARAKEET_UNIFIED_FILES` |
+| Whole files over HTTP and gRPC, `test_whole_file_routes.py` | `vllm-riva-frontend` after v0.5.0rc2, which the `test` group installs, and a Python that imports core's API server: 3.12 does, 3.11.5 does not |
+| `test_whole_file_gpu.py` | A CUDA device, `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_CLIPS`, `PARAKEET_UNIFIED_REF` |
 | `test_serving_gpu.py`, `test_graphs_gpu.py` | A CUDA device, `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_FRAMES` |
 | The float16 encoder at every captured size, in `test_graphs_gpu.py` | A CUDA device, `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_SIZE_REFERENCE` |
 
