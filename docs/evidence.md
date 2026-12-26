@@ -22,7 +22,7 @@ No record is a latency or capacity measurement. The check IDs are defined in the
 | [Buffered streaming against NeMo](#buffered-streaming-against-nemo): OR-3 to OR-7b | CPU | branch merged as `d98ff81` |
 | [Eager serving](#eager-serving-on-an-a40): OR-15, OR-16 | A40 | `3130eef3` |
 | [CUDA graphs](#cuda-graphs-on-an-a40): OR-9c, OR-9d, OR-9e | A40 | `271ab0b0` |
-| [The installed package](#the-installed-package-on-an-a40): the GPU tests, registration and served routes | A40 | this repository, `ad18cf7` |
+| [The installed package](#the-installed-package-on-an-a40): the GPU tests, registration and served routes | A40 | this repository, `ad18cf7`; v0.1.0rc1 has the same package code except for the Nemotron pin |
 
 The speech clips are utterances of [LibriSpeech](https://www.openslr.org/12) test-clean (CC BY 4.0). The references come from NeMo
 `fa60262c18` and checkpoint `nvidia/parakeet-unified-en-0.6b` revision `fe53cd88` (SHA-256
@@ -123,8 +123,11 @@ reuses it. A later run on this package measured it directly: after the profiling
 
 One functional run on 2026-12-26 (UTC) of this repository's `ad18cf7`, with the Nemotron plugin at `2336add`,
 `vllm-riva-frontend` v0.5.0rc2 and vLLM core `fab1cba836`, on one A40 with driver 595.112.13. pip installed this
-package from GitHub and resolved the Nemotron plugin through its pin; no source tree was on the import
-path. The run logs are not public.
+package from GitHub and resolved the Nemotron plugin through its pin. Both plugins and the frontend were imported from non-editable
+installs, and vLLM core from the image's editable install. The run logs are not public.
+
+v0.1.0rc1 differs from `ad18cf7` only in documentation and in the Nemotron pin, which moved from `2336add` to
+v0.2.0rc4. The package code of those two Nemotron commits is identical.
 
 - `test_graphs_gpu.py`: 3 passed. `test_serving_gpu.py`: 1 passed. `tests/registration`: 43 passed. None
   was skipped.
