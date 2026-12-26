@@ -226,6 +226,7 @@ did not change, so pip replaces the packages only with `--force-reinstall`:
 ```bash
 pip install --force-reinstall --no-deps \
     "git+https://github.com/pdtgct/vllm-parakeet-unified-plugin.git@abdbdc9b5a0bc9191428560e3c061540e3b7c78c" \
+    "git+https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin.git@7ed1a634c2b4056e1ab6f78c2cabc91f471d181b" \
     "git+https://github.com/pdtgct/vllm-riva-frontend.git@3bb8b64d707baebc1195d9b92f381ee0ba6610d2"
 ```
 
