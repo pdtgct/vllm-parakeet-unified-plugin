@@ -337,10 +337,9 @@ the check.
 
 ## Not measured
 
-- Latency and capacity at other geometries, over the Riva endpoints, with long streams, and over hours.
+- Latency and capacity of live streams at other geometries, over the Riva endpoints, with long streams, and over hours.
 - The Riva endpoints other than `StreamingRecognize` and the two for whole files, with this model on a GPU.
 - Streaming over the Riva endpoints with several clients at once.
 - The float16 encoder with noisy or accented speech, at other geometries, on a second GPU, and above 120 streams.
 - The whole-file mode with noisy or accented speech, on a second GPU, and on recordings that are not joined utterances.
-- GPUs other than the A40, and more than 64 rows in a float32 step on
-  a GPU.
+- GPUs other than the A40, and more than 64 rows in a float32 step of the live mode on a GPU.

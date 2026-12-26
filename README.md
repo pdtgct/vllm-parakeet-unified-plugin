@@ -34,7 +34,9 @@ are the reference for each step.
 
 ## Install
 
-Use a fresh virtual environment.
+Use a fresh virtual environment. The pinned commit of the Nemotron streaming plugin has the same version number as
+that plugin's release v0.2.0rc4 but later code. In an environment that has v0.2.0rc4, pip can keep it, and then the
+server does not start.
 
 1. Install the core build:
 
@@ -123,7 +125,7 @@ Those that name a geometry or a capture size are for the live mode; the whole-fi
   and computes the encoder at float16. This option is **experimental**. The option is off by default: the default is
   `"float32"`. On one A40 it served at least 120 real-time streams within the limits where float32 served 40, with
   the same word error rate ([evidence](docs/evidence.md#the-float16-encoder-on-an-a40)). In the whole-file mode it
-  raised 496 times real time to 845. It has been measured on one A40 at a time, with read speech, and in the live
+  raised 496 times real time to 845. It has been measured on one A40 at a time and with read speech, and the live
   mode at the default geometry only. Keep `--dtype float32`: the features, the decoder
   and the stream's state stay at float32. The [design](docs/high-level-design.md#encoder-precision) describes it.
 

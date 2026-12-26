@@ -219,7 +219,7 @@ The server above transcribes audio while it arrives, from a short window of rece
 same converted checkpoint has a second mode. It encodes each file once with full context, which is the model's
 offline mode, and decodes many files together. A server runs one mode: this one refuses live streams.
 
-Stop the server and start this one:
+Stop the server and start this one in the same terminal:
 
 ```bash
 VLLM_PLUGINS=parakeet_unified,riva_frontend \
