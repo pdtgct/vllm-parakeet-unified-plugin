@@ -118,8 +118,9 @@ list. The Riva frontend's README gives the endpoints and the options that enable
 - With the compiled encoder, the default, the server refuses `--max-num-seqs` above 388 at the default
   geometry, and above 340 at the widest, `[70, 13, 13]`. vLLM's own default is 1024 on large GPUs such
   as the H100, so set the option there. The [design](docs/high-level-design.md#limits) gives the cause.
-- No latency or capacity has been measured.
-- The served routes have been checked with three short clips, one at a time, not under load.
+- Capacity is measured on one A40 only: 40 real-time streams at the default geometry, with 95% of final
+  transcripts within 560 ms of the end of the audio ([evidence](docs/evidence.md#latency-and-capacity-on-an-a40)).
+- The Riva endpoints have been checked with three short clips, one at a time, not under load.
 
 ## Documentation
 

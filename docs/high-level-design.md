@@ -184,12 +184,13 @@ an endpoint window or a forced end of utterance, and a transcript closes when it
 - No client-selected geometry, and no `R = 0`.
 - Core's `POST /v1/audio/transcriptions` is refused. Whole files go through the frontend's file route,
   as buffered streams.
-- No latency or capacity measurement exists yet.
+- Latency and capacity are measured on one A40 at the default geometry only
+  ([evidence](evidence.md#latency-and-capacity-on-an-a40)).
 
 [docs/evidence.md](evidence.md) states what has been checked and on which code.
 
 ## Future roadmap
 
-- Measure latency and capacity on a GPU.
+- Reduce the time that each row adds to a step, which limits the number of streams on an A40.
 - Capture shorter windows for a stream's first calls, if the measurements show that they pay.
 - Let a client choose an admitted geometry, once the frontend has an option for it.

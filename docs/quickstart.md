@@ -222,8 +222,11 @@ The conversion command and both serve commands ran on one A40. Three short clips
 environment, so step 1's vLLM build commands and the two client commands on this page have not been run as
 written.
 
-The other Riva endpoints, among them the file route, have not been run with this model on a GPU. No latency or
-capacity has been measured, and no test has served several clients at once over these endpoints.
+A later commit served 40 real-time streams over `/v1/realtime` on one A40, with 95% of final transcripts within
+560 ms ([evidence](evidence.md#latency-and-capacity-on-an-a40)).
+
+The other Riva endpoints, among them the file route, have not been run with this model on a GPU, and no test
+has served several clients at once over the Riva endpoints.
 
 ## Next
 
