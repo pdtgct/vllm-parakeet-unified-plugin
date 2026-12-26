@@ -252,7 +252,7 @@ The first start compiles the encoder for seven file lengths, which took 13 minut
 the result and took about two. The server is ready when the two commands of step 6 succeed.
 
 Transcribe a file in any of three ways. The first two are the frontend's: Riva gRPC `Recognize`, here with
-NVIDIA's public client from step 6, and the frontend's file route.
+NVIDIA's public client from step 6, in the `riva-client` environment of that step, and the frontend's file route.
 
 ```bash
 python python-clients/scripts/asr/transcribe_file_offline.py \
