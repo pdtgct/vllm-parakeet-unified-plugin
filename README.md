@@ -24,6 +24,11 @@ registration stops with an error that names what is missing.
 | [Nemotron streaming plugin](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin) | The commit in this package's `pyproject.toml`. pip installs it as a dependency. This package uses its RNN-T decoder, state layer and session code. |
 | [`vllm-riva-frontend`](https://github.com/pdtgct/vllm-riva-frontend) | v0.5.0rc2, commit `1f7a89a87dddef521c83a50e36fd95c755414109`. Needed only for the Riva endpoints. |
 
+## Quick start
+
+The [quick start](docs/quickstart.md) goes from an empty environment to a streamed transcript. The sections below
+are the reference for each step.
+
 ## Install
 
 Use a fresh virtual environment.
@@ -118,6 +123,7 @@ list. The Riva frontend's README gives the endpoints and the options that enable
 
 ## Documentation
 
+- [Quick start](docs/quickstart.md): install, convert, serve and stream a file
 - [High-level design](docs/high-level-design.md)
 - [Specs](docs/intent/parakeet-unified/parakeet-unified-specs.md): the checks, their references and
   tolerances
