@@ -21,6 +21,8 @@ without it.
   ``make_nemo_reference.py`` wrote.
 * ``PARAKEET_UNIFIED_BUFFERED``: ``CLIPS_DIR=REF_DIR`` pairs separated by
   ``:``, with references from ``make_nemo_buffered_reference.py``.
+* ``PARAKEET_UNIFIED_SIZE_REFERENCE``: the file ``make_size_reference.py``
+  wrote (about 6 MB, so it is not in the repository).
 * ``PARAKEET_UNIFIED_EVIDENCE``: optional; a directory in which the GPU tests
   leave their requests, replies and logs.
 """

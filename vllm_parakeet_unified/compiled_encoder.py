@@ -47,7 +47,7 @@ class CompiledEncoder:
         #: The frames compiled so far: ``"singleton"`` and ``"dynamic"``.
         self.frames: list[str] = []
         self._compiling: str | None = None
-        self._inner = backend_for(backend, self._max_rows)
+        self._inner = backend_for(backend, self._max_rows, encoder.dtype)
 
         def run(features: torch.Tensor, lengths: torch.Tensor):
             return encoder(features, lengths, self._context)
@@ -130,7 +130,7 @@ class CompiledEncoder:
             )
 
 
-def backend_for(backend: Any, max_rows: int) -> Callable[..., Any]:
+def backend_for(backend: Any, max_rows: int, dtype: torch.dtype) -> Callable[..., Any]:
     """The compiler a frame uses: Inductor with CUDA graphs off by default,
     or the named backend.
 
@@ -138,7 +138,9 @@ def backend_for(backend: Any, max_rows: int) -> Callable[..., Any]:
     out the row range the frame was marked with, but a hit adds the entry's
     range to the new frame as a guard. An entry of a server with fewer rows
     would then narrow this frame's range, and Dynamo would refuse the frame.
-    The row limit is therefore part of the key."""
+    The row limit is therefore part of the key. The encoder's ``dtype`` is
+    part of it too: features enter at float32 at every encoder dtype, and the
+    key names what separates the entries."""
     from torch._dynamo.backends.registry import lookup_backend
 
     if backend is None:
@@ -146,7 +148,10 @@ def backend_for(backend: Any, max_rows: int) -> Callable[..., Any]:
         caches = torch.compiler.config
 
         def compile_frame(graph: Any, inputs: Any, **kwargs: Any) -> Any:
-            tag = f"{caches.cache_key_tag}|parakeet-unified-rows:{max_rows}"
+            tag = (
+                f"{caches.cache_key_tag}|parakeet-unified-rows:{max_rows}"
+                f"|parakeet-unified-encoder:{dtype_name(dtype)}"
+            )
             with (
                 torch._inductor.config.patch({"triton.cudagraphs": False}),
                 caches.patch(cache_key_tag=tag),
@@ -157,6 +162,11 @@ def backend_for(backend: Any, max_rows: int) -> Callable[..., Any]:
     if isinstance(backend, str):
         return lookup_backend(backend)
     return backend
+
+
+def dtype_name(dtype: torch.dtype) -> str:
+    """``"float16"`` for ``torch.float16``."""
+    return str(dtype).removeprefix("torch.")
 
 
 class GeometryCore:
@@ -172,7 +182,17 @@ class GeometryCore:
 
 
 def disable_tf32() -> None:
-    """The compiled and eager arms run in full fp32."""
+    """Float32 operations run in full fp32, in every arm."""
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
     torch.set_float32_matmul_precision("highest")
+
+
+def forbid_fp16_reductions(dtype: torch.dtype) -> None:
+    """With a float16 encoder, forbid cuBLAS to split a float16 sum over
+    several kernels and add the parts at float16, which can overflow or lose
+    accuracy. PyTorch allows it by default and reads the setting at every
+    float16 matrix product. A CUDA graph replays the kernels chosen at its
+    capture, so this runs before anything is compiled or captured."""
+    if dtype == torch.float16:
+        torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False

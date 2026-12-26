@@ -214,6 +214,14 @@ class ParakeetSteps:
             _model(self), speech=parakeet_graph_checks.speech_from_env()
         )
 
+    def parakeet_size_check(self) -> dict[str, Any]:
+        """OR-17: speech at every captured size, against the reference that
+        ``PARAKEET_UNIFIED_SIZE_REFERENCE`` names."""
+        from support import parakeet_size_check as sizes
+
+        path = os.environ["PARAKEET_UNIFIED_SIZE_REFERENCE"]
+        return sizes.size_check(_model(self), sizes.read_reference(path))
+
     def parakeet_record_steps(self) -> bool:
         return install(self)
 

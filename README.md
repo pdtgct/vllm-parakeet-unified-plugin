@@ -106,10 +106,16 @@ list. The Riva frontend's README gives the endpoints and the options that enable
 - `parakeet_execution_arm`, `captured_geometries` and `encoder_capture_sizes`, also in
   `--hf-overrides`, control the capture. The [design](docs/high-level-design.md#cuda-graphs) describes
   them.
+- `--hf-overrides '{"experimental_encoder_compute_dtype": "float16"}'` holds the encoder's weights at float16
+  and computes the encoder at float16. This option is **experimental** and off by default: the default is
+  `"float32"`. It has not been measured on a GPU, neither for accuracy nor for speed. Keep `--dtype float32`:
+  the features, the decoder and the stream's state stay at float32. The
+  [design](docs/high-level-design.md#encoder-precision) describes it.
 
 ## Limits
 
-- Serving is float32 only.
+- Serving is float32, except for the encoder with the experimental option above. `--dtype` accepts only
+  `float32`.
 - A server runs every stream at one geometry. It admits the 24 geometries with left context 70, chunk 1,
   2, 7 or 13, and right context 1, 2, 3, 4, 7 or 13. A right context of 0 is refused.
 - No endpointing: a stream produces one final transcript, when it ends.
@@ -149,8 +155,10 @@ points. The suite runs on CPU. These tests skip unless their input exists:
 | Offline and buffered numerics against NeMo | `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_CLIPS`, `PARAKEET_UNIFIED_REF`, `PARAKEET_UNIFIED_BUFFERED` |
 | Single modules against NeMo's | NeMo in the environment |
 | `test_serving_gpu.py`, `test_graphs_gpu.py` | A CUDA device, `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_FRAMES` |
+| The float16 encoder at every captured size, in `test_graphs_gpu.py` | A CUDA device, `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_SIZE_REFERENCE` |
 
-`tests/conftest.py` gives each variable's format. The two `make_nemo_*.py` scripts in
+`tests/conftest.py` gives each variable's format. `make_size_reference.py` in `tests/parakeet_unified/`
+writes the size reference, on a CPU and without NeMo. The two `make_nemo_*.py` scripts in
 `tests/parakeet_unified/` write the references, in an environment with NeMo.
 
 ## History

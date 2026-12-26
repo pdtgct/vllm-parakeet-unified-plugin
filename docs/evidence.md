@@ -222,5 +222,6 @@ the check.
 - Latency and capacity at other geometries, over the Riva endpoints, with long streams, and over hours.
 - The Riva endpoints other than `StreamingRecognize`, among them the file route, with this model on a GPU.
 - The Riva endpoints with several clients at once.
-- Precisions other than float32, GPUs other than the A40, and more than 64 rows in a step on
+- The experimental float16 encoder on a GPU: its token IDs, its speed and its capacity.
+- GPUs other than the A40, and more than 64 rows in a step on
   a GPU.

@@ -230,16 +230,17 @@ def test_without_the_row_limit_in_the_key_the_start_fails(
     four-row start binds the frame of the 128-row start."""
     backend_for = C.backend_for
     monkeypatch.setattr(
-        C, "backend_for", lambda backend, _rows: backend_for(backend, 0)
+        C, "backend_for", lambda backend, _rows, dtype: backend_for(backend, 0, dtype)
     )
     _start(model, 4)
     with pytest.raises(Exception, match=r"<= 128 satisfy .* <= 4"):
         _start(model, 128)
 
 
-def test_a_configured_cache_tag_is_kept(monkeypatch):
-    """TORCH_COMPILE_CACHE_KEY_TAG sets ``cache_key_tag``; the row limit is
-    added to it for the compile only."""
+@pytest.mark.parametrize("name", ["float16", "float32"])
+def test_a_configured_cache_tag_is_kept(monkeypatch, name):
+    """TORCH_COMPILE_CACHE_KEY_TAG sets ``cache_key_tag``; the row limit and
+    the encoder's dtype are added to it for the compile only."""
     from torch._dynamo.backends import registry
 
     config = torch.compiler.config
@@ -247,7 +248,8 @@ def test_a_configured_cache_tag_is_kept(monkeypatch):
         registry, "lookup_backend", lambda _name: lambda *_: config.cache_key_tag
     )
     with config.patch(cache_key_tag="mine"):
-        assert C.backend_for(None, 8)(None, None) == "mine|parakeet-unified-rows:8"
+        tag = C.backend_for(None, 8, getattr(torch, name))(None, None)
+        assert tag == f"mine|parakeet-unified-rows:8|parakeet-unified-encoder:{name}"
         assert config.cache_key_tag == "mine"
 
 

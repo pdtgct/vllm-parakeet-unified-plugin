@@ -213,17 +213,27 @@ class ParakeetUnifiedEncoder(nn.Module):
         self.layers = nn.ModuleList(ConformerLayer(cfg) for _ in range(cfg.n_layers))
         self.xscale = math.sqrt(cfg.d_model) if cfg.xscaling else 1.0
 
+    @property
+    def dtype(self) -> torch.dtype:
+        """The dtype of the parameters, which is the dtype of the compute."""
+        return self.pre_encode.out.weight.dtype
+
     def forward(
         self,
         feats: torch.Tensor,
         lengths: torch.Tensor,
         att_context: tuple[int, int, int] = FULL_CONTEXT,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """``feats`` ``[B, mels, T]`` to ``[B, d_model, T']`` and valid lengths."""
-        x, valid = self.pre_encode(feats, lengths)
+        """``feats`` ``[B, mels, T]`` to ``[B, d_model, T']`` and valid lengths.
+
+        The layers run at :attr:`dtype`; the output has the dtype of ``feats``.
+        The sinusoids are computed at float32, because their arguments lose
+        accuracy at float16, and then cast."""
+        x, valid = self.pre_encode(feats.to(self.dtype), lengths)
         x = x * self.xscale
         pos_emb = relative_positions(x.size(1), self.cfg.d_model, x.device)
+        pos_emb = pos_emb.to(self.dtype)
         pad_mask, att_mask = encoder_masks(valid, x.size(1), att_context)
         for layer in self.layers:
             x = layer(x, pos_emb, att_mask, pad_mask)
-        return x.transpose(1, 2), valid
+        return x.transpose(1, 2).to(feats.dtype), valid
