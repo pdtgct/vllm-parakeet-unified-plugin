@@ -78,9 +78,10 @@ At startup the server compiles the encoder and captures CUDA graphs.
 
 ## 4. Check the server
 
-In a second terminal:
+In a second terminal, from the directory that holds `.venv`:
 
 ```bash
+source .venv/bin/activate
 curl -sf localhost:8000/health && echo healthy
 curl -s localhost:8000/v1/models
 ```
@@ -155,12 +156,13 @@ pip install websockets
 python stream_wav.py sample.wav
 ```
 
-The client prints text as it arrives, then the whole transcript after `Final:`. The first text needs at least
-1.12 s of audio: at the default geometry the model decodes 560 ms of audio at a time and looks 560 ms ahead.
+The client prints text as it arrives, then the whole transcript after `Final:`. While audio is still arriving,
+the first text needs at least 1.12 s of it: at the default geometry the model decodes 560 ms of audio at a time
+and looks 560 ms ahead. When the stream ends, the model decodes whatever audio remains, so a shorter file works.
 A stream has one final transcript, when it ends, because the model does not detect the end of an utterance.
 
 vLLM's `POST /v1/audio/transcriptions` refuses this model. Whole files go through the Riva frontend's file
-route (step 6).
+route, `POST /plugins/riva/v1/audio/transcriptions` (step 6).
 
 ## 6. Add the Riva endpoints (optional)
 
@@ -190,9 +192,12 @@ curl -sf localhost:8000/ready
 curl -sf localhost:8000/plugins/riva/v1/health/ready
 ```
 
-NVIDIA's public client then streams the same file over gRPC. Install it in its own environment:
+NVIDIA's public client then streams the same file over gRPC. Install it in its own environment, so that its
+pinned packages do not change the server's:
 
 ```bash
+python -m venv riva-client
+source riva-client/bin/activate
 pip install nvidia-riva-client
 git clone https://github.com/nvidia-riva/python-clients.git
 python python-clients/scripts/asr/transcribe_file.py \
@@ -215,7 +220,8 @@ The conversion command and both serve commands ran on one A40. Three short clips
 environment, so step 1's vLLM build commands and the two client commands on this page have not been run as
 written.
 
-No latency or capacity has been measured, and no test has served several clients at once over these endpoints.
+The other Riva endpoints, among them the file route, have not been run with this model on a GPU. No latency or
+capacity has been measured, and no test has served several clients at once over these endpoints.
 
 ## Next
 
