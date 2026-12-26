@@ -30,7 +30,7 @@ The check IDs are defined in the
 | [Latency and capacity](#latency-and-capacity-on-an-a40) | A40 | this repository, `2cabde8` |
 | [The float16 encoder](#the-float16-encoder-on-an-a40): OR-17, accuracy, latency and capacity | A40 | this repository, `f08190d` |
 | [Whole files](#whole-files-on-an-a40) with the live server: speed and accuracy | A40 | this repository, `34f558e` (v0.1.0rc2) |
-| [The whole-file mode](#the-whole-file-mode-on-an-a40): OR-23, speed and accuracy | A40 | this repository, `abdbdc9` |
+| [The whole-file mode](#the-whole-file-mode-on-an-a40): OR-23, speed and accuracy | A40 | this repository, `abdbdc9`; v0.1.0rc3 has the same package code |
 | [The quick start](#the-quick-start-on-an-a40): its commands as written | A40 | this repository, `75fb00b`; v0.1.0rc2 has the same package code |
 
 The speech clips are utterances of [LibriSpeech](https://www.openslr.org/12) test-clean (CC BY 4.0). The references come from NeMo
