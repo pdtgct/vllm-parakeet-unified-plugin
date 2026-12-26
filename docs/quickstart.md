@@ -224,8 +224,8 @@ With step 3's options, an earlier commit served 40 real-time streams over `/v1/r
 final transcripts within 560 ms ([evidence](evidence.md#latency-and-capacity-on-an-a40)).
 
 The frontend's two endpoints for whole files were measured with this release on one A40
-([evidence](evidence.md#whole-files-on-an-a40)). The other Riva endpoints have not been run with this model on a GPU,
-and no test has streamed for several clients at once over the Riva endpoints.
+([evidence](evidence.md#whole-files-on-an-a40)). Apart from these two and `StreamingRecognize`, the Riva
+endpoints have not been run with this model on a GPU, and no test has streamed for several clients at once over the Riva endpoints.
 
 ## Next
 

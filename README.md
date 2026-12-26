@@ -107,7 +107,8 @@ list. The Riva frontend's README gives the endpoints and the options that enable
   `--hf-overrides`, control the capture. The [design](docs/high-level-design.md#cuda-graphs) describes
   them.
 - `--hf-overrides '{"experimental_encoder_compute_dtype": "float16"}'` holds the encoder's weights at float16
-  and computes the encoder at float16. This option is **experimental** and off by default: the default is
+  and computes the encoder at float16. This option is **experimental** and newer than v0.1.0rc2: to use it, install
+  the plugin from commit `f08190d5ede820a133294640544b834ff03bc9fc` in place of the tag. It is off by default: the default is
   `"float32"`. On one A40 it served at least 120 real-time streams within the limits where float32 served 40, with
   the same word error rate ([evidence](docs/evidence.md#the-float16-encoder-on-an-a40)). It has been measured on
   that one GPU, with short read speech at the default geometry. Keep `--dtype float32`: the features, the decoder
