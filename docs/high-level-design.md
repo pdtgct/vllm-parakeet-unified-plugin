@@ -142,6 +142,11 @@ workspace rows.
 
 - `parakeet_execution_arm` selects the encoder: `compiled-graphed` (the default) compiles it with
   `torch.compile` before capture, and `eager-graphed` captures it uncompiled, for diagnosis.
+  Each compiled geometry has one frame for a single row and one for 2 to `--max-num-seqs` rows.
+  Inductor's own caches (FX graph and AOTAutograd, local and remote) keep compiled code between
+  servers, and reusing an entry also applies the row range it was compiled for. The row limit is
+  therefore part of their key, so a server never reuses their entry of a server with another limit.
+  `TORCH_CACHING_PRECOMPILE=1`, a separate cache, is not supported with the compiled encoder.
 - `captured_geometries` lists the geometry-table indices to capture; the default is the server's
   default geometry. A group at another admitted geometry runs the same function eagerly.
 - `encoder_capture_sizes` sets the capture sizes, with the values the Nemotron plugin accepts.
@@ -152,7 +157,9 @@ own graphs and compilation have to stay off for this model.
 Before memory profiling the model allocates the workspace and its pinned host buffers, and it runs
 the widest call once, so that core's profile counts them. Where core estimates graph memory, a
 profiling capture reports its total plus a 64 MiB margin, and startup fails if the serving capture
-retains more than that.
+retains more than that. Part of the profiling capture's memory is not returned when its graphs are
+released, and the serving capture's reading leaves that part out. The model reads it once after the
+release, reports it with the serving total, and logs a warning if their sum exceeds the reported total.
 
 ## Sessions
 
@@ -166,17 +173,24 @@ an endpoint window or a forced end of utterance, and a transcript closes when it
 ## Limits
 
 - float32 only; other precisions are refused.
+- With `compiled-graphed`, the configuration accepts up to 388 rows at `(70, 7, 7)` and 340 at
+  `(70, 13, 13)`, the widest geometry, and refuses more. The limit comes from the two-row example the
+  frame is compiled on: Inductor picks 32-bit indexing when the example fits, and then guards
+  rows x elements <= 2^31 - 1, so a larger row range fails at start. The largest subsampling tensor,
+  the first layer's output, has 5,521,408 elements per row at `(70, 7, 7)` and 6,307,840 at
+  `(70, 13, 13)`. The limits are calculated from tensor sizes, not measured at that size.
 - The published English checkpoint only.
 - No endpointing. One final transcript per stream.
 - No client-selected geometry, and no `R = 0`.
 - Core's `POST /v1/audio/transcriptions` is refused. Whole files go through the frontend's file route,
   as buffered streams.
-- No latency or capacity measurement exists yet.
+- Latency and capacity are measured on one A40 at the default geometry only
+  ([evidence](evidence.md#latency-and-capacity-on-an-a40)).
 
 [docs/evidence.md](evidence.md) states what has been checked and on which code.
 
 ## Future roadmap
 
-- Measure latency and capacity on a GPU.
+- Reduce the time that each row adds to a step, which limits the number of streams on an A40.
 - Capture shorter windows for a stream's first calls, if the measurements show that they pay.
 - Let a client choose an admitted geometry, once the frontend has an option for it.

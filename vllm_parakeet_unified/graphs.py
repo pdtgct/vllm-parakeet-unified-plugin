@@ -658,6 +658,9 @@ class ParakeetGraphs:
         self._cells_capture: str | None = None
         self._serving_attempted = False
         self._profiling_figures: dict[str, Any] | None = None
+        #: The device and the free memory when the profiling capture began,
+        #: until ``release_profiling`` reads what that capture kept.
+        self._profiling_start: tuple[torch.device, int | None] | None = None
         self._margin: Any = None
         #: What the serving capture retained, once it passed (bytes).
         self._serving_total: int | None = None
@@ -1060,13 +1063,14 @@ class ParakeetGraphs:
                     "margin_bytes": margin.margin_bytes,
                     "margin_charge": margin.charge,
                 }
+                self._profiling_start = (device, free_before)
             else:
                 self._serving_layout = _views_layout(pools)
                 self._serving_total = total
                 self._end_serving(total, requirement)
             logger.info(
                 "Parakeet Unified graphs: %s captured %d cells (%s) over %d "
-                "captured geometries at %d capture sizes; retained %s, capture "
+                "captured geometries at %d capture sizes; retained %s%s, capture "
                 "time %.3f s",
                 capture,
                 len(self._cells),
@@ -1074,6 +1078,7 @@ class ParakeetGraphs:
                 len(self.captured),
                 len(self.sizes),
                 graph_memory.format_bytes(total),
+                "" if profile_only else self._held().describe(),
                 seconds,
             )
         except Exception as error:
@@ -1103,13 +1108,19 @@ class ParakeetGraphs:
             "--max-num-seqs, which shrink the capture; or --enforce-eager"
         )
 
+    def _held(self) -> graph_memory.HeldMemory:
+        figures = self._profiling_figures or {}
+        return graph_memory.HeldMemory(figures.get("kept"), self._serving_total)
+
     def memory_report(self) -> dict[str, Any]:
         """The graph memory this worker measured, as plain values: whether the
         profiling capture ran, its total (cells plus the charged margin), the
-        margin and what was charged of it, the serving capture's total and its
+        margin and what was charged of it, what it kept after its release, the
+        serving capture's total, the sum of those two, and the serving total's
         excess over the profiling total."""
         figures = self._profiling_figures
         serving = self._serving_total
+        held = self._held()
         return {
             "profiling_ran": figures is not None,
             "profiling_cells_total": None
@@ -1118,7 +1129,9 @@ class ParakeetGraphs:
             "profiling_call_total": None if figures is None else figures["call_total"],
             "margin_bytes": None if figures is None else figures["margin_bytes"],
             "margin_charge": None if figures is None else figures["margin_charge"],
+            "profiling_kept": held.kept,
             "serving_total": serving,
+            "kept_and_serving": held.total,
             "serving_excess": (
                 None
                 if figures is None or serving is None
@@ -1128,8 +1141,9 @@ class ParakeetGraphs:
 
     def _end_serving(self, serving_total: int | None, requirement: Any) -> None:
         """Compare the serving capture with the profiling capture core charged
-        to the budget, or, when none ran and none was required, report what
-        the serving capture retains."""
+        to the budget, without and then with what that capture kept, or, when
+        none ran and none was required, report what the serving capture
+        retains."""
         figures = self._profiling_figures
         if figures is None:
             reason = requirement.reason if requirement is not None else "unknown"
@@ -1166,6 +1180,7 @@ class ParakeetGraphs:
                 "serving total; fewer captured_geometries or a smaller "
                 "--max-num-seqs; or --enforce-eager"
             )
+        self._held().warn_over(logger, "Parakeet Unified graphs", profiling_total)
 
     def _pool_access(self, read: Any) -> dict[str, torch.Tensor]:
         """The state pools through the state-group layout core's
@@ -1384,14 +1399,18 @@ class ParakeetGraphs:
 
     def release_profiling(self) -> None:
         """Core's ``clear_cudagraphs``: release what the profiling capture
-        created (its cells and margin), keeping its figures as host values.
-        Tolerates nothing captured."""
+        created (its cells and margin), keeping its figures as host values,
+        and read once what that left allocated. Tolerates nothing captured."""
         if self._cells_capture == PROFILING_CAPTURE:
             self._release_cells()
             self._cells_capture = None
         margin, self._margin = self._margin, None
         if margin is not None:
             margin.release()
+        start, self._profiling_start = self._profiling_start, None
+        if start is not None:
+            assert self._profiling_figures is not None
+            self._profiling_figures["kept"] = graph_memory.kept_memory(*start)
 
     def expected_cells(self) -> set[tuple[Any, ...]]:
         cells: set[tuple[Any, ...]] = {("commit", n) for n in self.sizes}

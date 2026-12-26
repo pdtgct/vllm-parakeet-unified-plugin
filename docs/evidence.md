@@ -1,7 +1,9 @@
 # Evidence
 
-Two records were measured on this package: the [installed package on an A40](#the-installed-package-on-an-a40)
-and the [session conformance check](#session-conformance-on-cpu). Every other record was measured before
+Four records were measured on this package: the [installed package on an A40](#the-installed-package-on-an-a40),
+the [graph memory and start checks](#graph-memory-and-row-limits-on-an-a40), the
+[latency and capacity measurement](#latency-and-capacity-on-an-a40) and the
+[session conformance check](#session-conformance-on-cpu). Every other record was measured before
 this package was split from the
 [Nemotron streaming plugin](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin), where the
 code was the subpackage `vllm_nemotron_asr_streaming/parakeet_unified/`. Commits named in those
@@ -13,7 +15,7 @@ The A40 results from before the split are published in the descriptions of that 
 `3130eef3` and [32](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin/pull/32) for the CUDA
 graphs at `271ab0b0`. The run logs are not public.
 
-No record is a latency or capacity measurement. The check IDs are defined in the
+The check IDs are defined in the
 [specs](intent/parakeet-unified/parakeet-unified-specs.md).
 
 | Checks | Device | Code |
@@ -23,6 +25,8 @@ No record is a latency or capacity measurement. The check IDs are defined in the
 | [Eager serving](#eager-serving-on-an-a40): OR-15, OR-16 | A40 | `3130eef3` |
 | [CUDA graphs](#cuda-graphs-on-an-a40): OR-9c, OR-9d, OR-9e | A40 | `271ab0b0` |
 | [The installed package](#the-installed-package-on-an-a40): the GPU tests, registration and served routes | A40 | this repository, `ad18cf7`; v0.1.0rc1 has the same package code except for the Nemotron pin |
+| [Graph memory and row limits](#graph-memory-and-row-limits-on-an-a40): OR-9e, OR-9f | A40 | this repository, `a162f51` and `2cabde8` |
+| [Latency and capacity](#latency-and-capacity-on-an-a40) | A40 | this repository, `2cabde8` |
 
 The speech clips are utterances of [LibriSpeech](https://www.openslr.org/12) test-clean (CC BY 4.0). The references come from NeMo
 `fa60262c18` and checkpoint `nvidia/parakeet-unified-en-0.6b` revision `fe53cd88` (SHA-256
@@ -115,9 +119,11 @@ memory during a capture:
 | Serving capture after a profiling capture in the same process | 280 MiB |
 
 The third reading leaves out memory the process already holds from the profiling capture, so it is not
-what the serving graphs need. The CUDA driver keeps graph memory after the graphs are destroyed and
-reuses it. A later run on this package measured it directly: after the profiling graphs were released,
-930 MiB stayed allocated outside PyTorch's allocator, and the serving capture added nothing outside it.
+what the serving graphs need. A later run on this package measured that memory: after the profiling
+graphs were released, 930 MiB stayed allocated outside PyTorch's allocator, and the serving capture
+added nothing outside it. The first capture step leaves it, eager warm-ups included; the run did not
+separate the graphs' share from the warm-ups'. NVIDIA [describes](https://forums.developer.nvidia.com/t/cuda-graph-memory-reservations/233369)
+this behaviour for CUDA graphs: the memory of a destroyed graph stays allocated for reuse.
 
 ## The installed package on an A40
 
@@ -143,6 +149,64 @@ v0.2.0rc4. The package code of those two Nemotron commits is identical.
 The error is the same on each route: "Hallo" for "Hello". This checks that the routes work. It is not an
 accuracy measurement.
 
+## Graph memory and row limits on an A40
+
+Two runs on 2026-12-26 (UTC), each on its own A40, with vLLM core `fab1cba836` and the Nemotron plugin at
+`a847dc1`. An independent probe read the device's free memory around each capture.
+
+- **OR-9e**, at `a162f51`: `test_graphed_streams_with_measured_graph_memory` passed. For the 12 cells at up to 4
+  rows, the plugin reported 975,175,680 bytes (930 MiB) kept after the profiling graphs were released and
+  293,601,280 bytes (280 MiB) for the serving capture. The probe read the same numbers. Together they are
+  1,210 MiB, what the profiling capture measured, and no warning was logged.
+- **The same reading at 128 rows**, at `2cabde8`: a server with `--max-num-seqs 128` and
+  `--no-enable-extensible-kv-cache` captured 38 cells at 19 capture sizes. The profiling capture measured
+  5,818 MiB. 1,460 MiB of it stayed allocated and the serving capture took 4,358 MiB, 5,818 MiB together. The
+  probe read the same bytes, and no warning was logged. With the extensible KV cache, the default, a server runs
+  no profiling capture; its serving capture took the same 5,818 MiB.
+- **OR-9f**, at `2cabde8`: `test_a_server_of_128_rows_starts_after_one_of_four` passed. An engine with
+  `max_num_seqs` 4 and then one with 128 started on the same compile cache, and each stream with a reference had
+  the reference's token IDs. At v0.1.0rc1's package code, a server with 128 rows, and one with 64, had failed to
+  start after an engine with 4 rows.
+
+## Latency and capacity on an A40
+
+One run on 2026-12-26 (UTC) at `2cabde8`, on one A40 with driver 595.112.13, vLLM core `fab1cba836` and the
+Nemotron plugin at `a847dc1`. The limits and the search were fixed before the run.
+
+- **Server:** the README's command with `--max-num-seqs 128` and `--enable-logging-iteration-details`: float32,
+  geometry `(70, 7, 7)`, compiled encoder, CUDA graphs and asynchronous scheduling.
+- **Client:** a fixed number of concurrent streams over `/v1/realtime`, on the same host. Each stream sends one
+  LibriSpeech test-clean utterance in 80 ms packets at real-time pace, and a new stream replaces each one that
+  ends. The utterances average 7.5 to 8.2 s.
+- **Final latency:** from the client's final commit, sent 80 ms after the last packet, to the final transcript. It
+  is counted for each stream that started at least 15 s into a pass and sent its final commit at least 2 s before
+  the pass's last stream started, however late its transcript arrived. The one-stream pass counts all 12 streams.
+- **A count is within the limits** when 95% of the final latencies are at most 560 ms (one chunk) and 99% at most
+  1,120 ms, every stream returns a transcript, no request is preempted, and the word error rate stays within 0.5
+  points of the 64-stream pass's, which ran first.
+
+| Streams | Server | Streams counted | Final latency p50, ms | p95 | p99 | Within the limits |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | first | 12 | 59 | 61 | 62 | not judged |
+| 32 | first | 256 | 200 | 305 | 337 | yes |
+| 40 | first | 331 | 301 | 434 | 503 | yes |
+| 40 | second | 330 | 295 | 405 | 427 | yes |
+| 48 | first | 404 | 362 | 629 | 758 | no |
+| 64 | first | 549 | 636 | 867 | 981 | no |
+
+- **Capacity:** 40 streams, the highest count within the limits in a bisection over multiples of 8, which tested 32,
+  40, 48 and 64. A second, newly started server on the same GPU confirmed it.
+- **Accuracy under load:** each utterance had the same transcript at every number of streams. The word error rate
+  was 1.80% over the 768 utterances of the largest pass, with the LibriSpeech text normalization.
+- **Step time:** the engine captures its graphs at fixed row counts and pads a step to the next one. On the first
+  server the median logged step time was 51 ms at size 1, 162 ms at 16 and 336 ms at 40, about 41 + 7.4 × size ms.
+  The logged time includes the host's gaps between steps.
+- **Algorithmic latency** comes on top for text during a stream: the first call needs 1,120 ms of audio, and each
+  later call waits for its 560 ms chunk and 560 ms of right context.
+
+This is one GPU, one geometry and short read speech. It does not show how long a server sustains the load, or how
+the Riva endpoints perform. The run logs are not public.
+
 ## Session conformance on CPU
 
 This check ran on this package, on 2026-12-26, on CPU. It ran
@@ -155,7 +219,8 @@ the check.
 
 ## Not measured
 
-- Latency and capacity.
+- Latency and capacity at other geometries, over the Riva endpoints, with long streams, and over hours.
 - The Riva endpoints other than `StreamingRecognize`, among them the file route, with this model on a GPU.
-- The served routes with several clients at once.
-- Precisions other than float32, GPUs other than the A40, and more than four rows in a step on a GPU.
+- The Riva endpoints with several clients at once.
+- Precisions other than float32, GPUs other than the A40, and more than 64 rows in a step on
+  a GPU.

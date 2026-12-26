@@ -171,6 +171,42 @@ def graph_errors(config: Any, *, enforce_eager: bool) -> list[str]:
     return errors
 
 
+def first_subsampling_elements(numerics: ParakeetUnifiedConfig, window: int) -> int:
+    """Elements per row of the first subsampling output, the largest
+    subsampling tensor, for a window of ``window`` samples (``window // hop + 1`` mel
+    frames; the layer halves both axes, rounding up)."""
+    frames = window // numerics.hop_length + 1
+    return (
+        numerics.subsampling_channels
+        * ((frames + 1) // 2)
+        * ((numerics.n_mels + 1) // 2)
+    )
+
+
+def row_errors(config: ParakeetUnifiedServingConfig, max_num_seqs: int) -> list[str]:
+    """The captured geometries whose compiled encoder cannot take
+    ``max_num_seqs`` rows. The frame is compiled on a two-row example. Inductor
+    picks 32-bit indexing when the example fits it, and then guards rows x
+    elements <= 2^31 - 1, so a larger row range fails at start."""
+    if getattr(config, "parakeet_execution_arm", None) == "eager-graphed":
+        return []
+    errors = []
+    default = [config.default_geometry_index()]
+    for index in getattr(config, "captured_geometries", None) or default:
+        geometry = config.geometry(index)
+        highest = (2**31 - 1) // first_subsampling_elements(
+            config.numerics(), geometry.window_samples
+        )
+        if max_num_seqs > highest:
+            errors.append(
+                f"max_num_seqs {max_num_seqs} is above {highest}, the most rows "
+                f"the compiled encoder takes at geometry {geometry.as_context()}: "
+                f"set --max-num-seqs to {highest} or less, or "
+                "parakeet_execution_arm to 'eager-graphed' in --hf-overrides"
+            )
+    return errors
+
+
 def serving_errors(
     config: ParakeetUnifiedServingConfig, *, enforce_eager: bool = False
 ) -> list[str]:

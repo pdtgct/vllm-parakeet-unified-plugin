@@ -18,6 +18,7 @@ from vllm.model_executor.models.config import VerifyAndUpdateConfig
 from vllm_parakeet_unified.identity import ARCHITECTURE
 from vllm_parakeet_unified.serving_config import (
     OUTPUT_BOUND,
+    row_errors,
     serving_errors,
 )
 
@@ -32,7 +33,8 @@ _CACHE_AWARE_GRAPH_KEYS = (
 
 def runner_errors(vllm_config: Any) -> list[str]:
     """The runner configuration's refusals: the shared hook-stage conditions
-    (empty under ``--enforce-eager``) and the cache-aware graph keys."""
+    (empty under ``--enforce-eager``), the cache-aware graph keys, and the rows
+    the compiled encoder takes."""
     from vllm_nemotron_asr_streaming.engine_flags import runner_mode_refusals
 
     model_config = vllm_config.model_config
@@ -41,6 +43,8 @@ def runner_errors(vllm_config: Any) -> list[str]:
     for key in _CACHE_AWARE_GRAPH_KEYS:
         if getattr(hf_config, key, None) not in (None, False):
             errors.append(f"{key} is not supported for {ARCHITECTURE}")
+    if not model_config.enforce_eager:
+        errors += row_errors(hf_config, int(vllm_config.scheduler_config.max_num_seqs))
     return errors
 
 

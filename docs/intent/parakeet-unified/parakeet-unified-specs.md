@@ -52,7 +52,8 @@ marks it special, so core's detokenizer drops it.
 | OR-9b | The graphed configuration: what the runner accepts and refuses, buffer sizes, capture order, graph-memory accounting; streams through a stand-in graph driver | CPU | as the design states; identical tokens |
 | OR-9c | `compiled-graphed` and `eager-graphed` engines against the references: capture sizes above the group's row count, an uncaptured geometry, and a stream that changes geometry on its second call while its third is already launched | GPU | identical tokens for each stream with a reference; the uncaptured geometry's stream, which has none, ends normally; the changed stream fails on both calls and disturbs no other; block 0 unchanged |
 | OR-9d | Replay against eager execution on scratch pools | GPU | integers identical; floats bit-identical for `eager-graphed`, within 1e-4 for `compiled-graphed` |
-| OR-9e | Graph memory where core estimates it | GPU | margin charged; the serving capture and the step peaks fit core's budget |
+| OR-9e | Graph memory where core estimates it | GPU | margin charged; what the profiling capture kept after its release plus the serving capture is within the profiling total, and with the step peaks within core's budget |
+| OR-9f | A start at more rows than an earlier server on the same compile cache | CPU at 4 then 128 rows; GPU the same, with the engine | both start; the compiled encoder equals the uncompiled one within 1e-4 on the CPU; on the GPU, identical tokens for each stream with a reference |
 
 ## Installed engine
 

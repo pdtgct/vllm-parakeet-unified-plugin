@@ -739,7 +739,8 @@ def evaluate_memory(
       call total within ``slack``, and its KV budget is what it left after the
       activation peak and that estimate (core's formula: requested memory
       less non-KV memory less the estimate).
-    * The serving capture retained no more than the profiling call total.
+    * The serving capture, and its sum with what the profiling capture kept
+      after its release, are no more than the profiling call total.
     * The profile step's incremental peak and the serving steps' incremental
       peak are each within the activation headroom core measured (its peak
       activation memory less the estimate), and the workspace the model
@@ -753,12 +754,13 @@ def evaluate_memory(
         return problems
     cells, charge = memory["profiling_cells_total"], memory["margin_charge"]
     margin, call = memory["margin_bytes"], memory["profiling_call_total"]
-    serving = memory["serving_total"]
+    serving, held = memory["serving_total"], memory["kept_and_serving"]
     for key, value in (
         ("profiling_cells_total", cells),
         ("margin_bytes", margin),
         ("profiling_call_total", call),
         ("serving_total", serving),
+        ("kept_and_serving", held),
     ):
         if not value or value <= 0:
             problems.append(f"{key} was not measured ({value!r})")
@@ -775,6 +777,8 @@ def evaluate_memory(
         )
     if memory["serving_excess"] != 0 or serving > call:
         problems.append(f"the serving capture exceeds profiling: {memory}")
+    if held > call:
+        problems.append(f"kept plus serving exceeds profiling: {memory}")
     estimate = core.get("cudagraph_memory_estimate", 0)
     if abs(estimate - call) > slack:
         problems.append(
@@ -804,9 +808,9 @@ def evaluate_memory(
             f"the profiling total {call} and the profile step's peak {profile} "
             f"exceed core's activation budget {peak_activation}"
         )
-    if steps and serving + max(steps) > peak_activation:
+    if steps and held + max(steps) > peak_activation:
         problems.append(
-            f"the serving total {serving} and a step's peak {max(steps)} exceed "
+            f"the kept plus serving total {held} and a step's peak {max(steps)} exceed "
             f"core's activation budget {peak_activation}"
         )
     if not profile:

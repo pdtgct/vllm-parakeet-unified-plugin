@@ -7,7 +7,8 @@ off. The streams of ``test_serving_gpu`` (three clips at two geometries
 together, each alone, four full-window streams, one realtime stream) must give
 the references' labels, as the eager runner does. The worker's report then
 shows the cells captured are the cells expected, that steps replayed them,
-and that no step ran eagerly or at an uncaptured geometry. OR-9e is the same
+and that no step ran eagerly or at an uncaptured geometry. OR-9f starts an engine
+of four rows and then one of 128 on the same compile cache. OR-9e is the same
 engine under the configuration where core sizes the KV cache from the memory
 left after the captures (extensible KV cache off, no fixed KV-cache bytes,
 graph memory estimated by core).
@@ -281,6 +282,43 @@ def needs(test):
 @pytest.mark.parametrize("arm", [None, "eager-graphed"])
 def test_graphed_streams_equal_the_references(tmp_path, arm):
     run(tmp_path, arm, measured=False)
+
+
+@needs
+def test_a_server_of_128_rows_starts_after_one_of_four(tmp_path):
+    """OR-9f: Inductor's cache on disk outlives a server, and an entry of the
+    four-row engine must not bind the 128-row one."""
+    from parakeet_unified.test_serving_gpu import (
+        clips_and_references,
+    )
+    from parakeet_unified.test_serving_gpu import request as eager_request
+    from support.engine_child import run_engine
+
+    from vllm_parakeet_unified.convert import convert
+
+    model_dir = convert(CKPT, tmp_path / "converted")
+    clips, references = clips_and_references()
+    evidence = Path(os.environ.get("PARAKEET_UNIFIED_EVIDENCE") or tmp_path)
+    cache = tmp_path / "inductor"
+    for rows in (4, 128):
+        built = eager_request(model_dir, clips)
+        built["settings"].update(
+            enforce_eager=False, max_num_seqs=rows, gpu_memory_utilization=0.9
+        )
+        built["env"].update(
+            TORCHINDUCTOR_CACHE_DIR=str(cache),
+            TORCHINDUCTOR_FX_GRAPH_CACHE="1",
+            TORCHINDUCTOR_AUTOGRAD_CACHE="1",
+        )
+        built["reads"], built["after_reads"] = [], ["parakeet_graph_report"]
+        reply = run_engine(evidence / f"engine-rows-{rows}", built)
+        assert reply["ok"], (rows, reply.get("error"))
+        check_inventory(built, reply)
+        check_streams(reply, model_dir, clips, references)
+        (report,) = reply["reads"]["parakeet_graph_report"]
+        assert report["arm"] == "compiled-graphed"
+        assert report["sizes"]["rows"] == rows
+        assert cache.is_dir() and any(cache.iterdir())
 
 
 @needs

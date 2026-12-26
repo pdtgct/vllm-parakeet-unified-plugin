@@ -22,6 +22,7 @@ from support import parakeet_harness as ph  # noqa: E402
 from support.fake_cuda import set_cuda_platform  # noqa: E402
 from support.parakeet_graph_env import build_graphed, hook_configuration  # noqa: E402
 from support.txg_api import Sizing  # noqa: E402
+from vllm_nemotron_asr_streaming import capture_sizes  # noqa: E402
 from vllm_nemotron_asr_streaming.nemotron_asr import model_state_v2  # noqa: E402
 
 from vllm_parakeet_unified import graphs  # noqa: E402
@@ -48,6 +49,15 @@ def _config(tmp_path, monkeypatch, *, keys=None, cuda=True):
     hook_configuration(vllm_config)
     set_cuda_platform(monkeypatch, cuda)
     return vllm_config
+
+
+def _full_size(vllm_config, rows: int) -> None:
+    """The published checkpoint's mel bins and subsampling channels, and
+    ``rows`` rows."""
+    raw = vllm_config.model_config.hf_config.nemo_model_config
+    raw["preprocessor"]["features"] = raw["encoder"]["feat_in"] = 128
+    raw["encoder"]["subsampling_conv_channels"] = 256
+    vllm_config.scheduler_config.max_num_seqs = rows
 
 
 def _refusal(vllm_config) -> str:
@@ -129,6 +139,57 @@ def test_cache_aware_graph_keys_stay_refused(tmp_path, monkeypatch):
         tmp_path, monkeypatch, keys={"encoder_execution_arm": "dense-graphed"}
     )
     assert "encoder_execution_arm is not supported" in _refusal(vllm_config)
+
+
+@pytest.mark.parametrize(
+    "geometries, highest, named",
+    [
+        (None, 388, (70, 7, 7)),
+        ([GEOMETRY_TABLE.index((70, 13, 13))], 340, (70, 13, 13)),
+        ([NARROW, GEOMETRY_TABLE.index((70, 13, 13))], 340, (70, 13, 13)),
+    ],
+)
+def test_more_rows_than_the_compiled_encoder_takes_are_refused(
+    tmp_path, monkeypatch, geometries, highest, named
+):
+    keys = {} if geometries is None else {"captured_geometries": geometries}
+    vllm_config = _config(tmp_path, monkeypatch, keys=keys)
+    _full_size(vllm_config, highest)
+    ParakeetUnifiedStreamingConfig.verify_and_update_config(vllm_config)
+    _full_size(vllm_config, highest + 1)
+    refusal = _refusal(vllm_config)
+    assert f"max_num_seqs {highest + 1} is above {highest}, " in refusal
+    assert f"at geometry {named}" in refusal
+    assert "--max-num-seqs" in refusal and "'eager-graphed'" in refusal
+    vllm_config.model_config.hf_config.parakeet_execution_arm = "eager-graphed"
+    ParakeetUnifiedStreamingConfig.verify_and_update_config(vllm_config)
+
+
+def test_enforce_eager_has_no_row_refusal(tmp_path):
+    vllm_config = ph.build_vllm_config(ph.write_parakeet_dir(tmp_path / "p"))
+    _full_size(vllm_config, 1024)
+    ParakeetUnifiedStreamingConfig.verify_and_update_config(vllm_config)
+
+
+@pytest.mark.parametrize("mels, channels", [(8, 8), (9, 4)])
+def test_the_first_subsampling_output_has_the_calculated_size(mels, channels):
+    from parakeet_unified.test_buffered_units import _model
+
+    from vllm_parakeet_unified.serving_config import first_subsampling_elements
+
+    model = _model(n_mels=mels, subsampling_channels=channels)
+    outputs = []
+    for layer in model.encoder.pre_encode.conv:
+        layer.register_forward_hook(lambda _m, _i, out: outputs.append(out.numel()))
+    for context in GEOMETRY_TABLE:
+        window = sum(context) * 1280
+        outputs.clear()
+        with torch.no_grad():
+            model.encoder.pre_encode(
+                *model.featurizer(torch.zeros(1, window), torch.tensor([window]))
+            )
+        assert outputs[0] == first_subsampling_elements(model.cfg, window)
+        assert outputs[0] == max(outputs)
 
 
 @pytest.mark.parametrize(
@@ -238,6 +299,21 @@ def test_startup_captures_every_cell_and_post_warmup_verifies_them(
     assert env.graphs.expected_cells() == _inventory(env)
     env.core.shutdown()
     assert env.graphs._cells == {} and env.graphs.buf is None
+
+
+@pytest.mark.parametrize("rows", [64, 128])
+def test_a_server_of_many_rows_starts(tmp_path, monkeypatch, rows):
+    """Core's startup: the profile step, both captures and the warm-up at the
+    default capture sizes."""
+    env = build_graphed(monkeypatch, tmp_path, max_num_seqs=rows)
+    env.core.startup(warmup=True)
+    sizes = capture_sizes.encoder_capture_sizes(rows, "vllm")
+    default = GEOMETRY_TABLE.index((70, 7, 7))
+    assert set(env.graphs._cells) == {
+        (kind, n) for kind in (default, "commit") for n in sizes
+    }
+    assert env.model.profile_shape["rows"] == rows
+    env.core.shutdown()
 
 
 def test_cells_are_captured_largest_size_first(tmp_path, monkeypatch):
@@ -397,6 +473,69 @@ def test_a_serving_capture_within_the_profiling_capture_passes(tmp_path, monkeyp
     assert env.graphs._profiling_figures["margin_bytes"] > 0
 
 
+def _profiled_with_kept(tmp_path, monkeypatch):
+    """Eight cells of 35 MiB, and a first capture that takes 930 MiB which its
+    release does not return, as measured on an A40 for twelve cells."""
+    env = build_graphed(
+        monkeypatch,
+        tmp_path,
+        keys={"captured_geometries": [NARROW], "encoder_capture_sizes": "exact"},
+        sizing=Sizing.PROFILED,
+        driver="fake-cuda",
+    )
+    env.fake.capture_cost = 35 << 20
+    env.fake.first_capture_kept = 930 << 20
+    env.core.prepare()
+    env.core.bind_profiling()
+    env.core.profiling_capture()
+    env.core.clear()
+    env.core.bind_serving()
+    return env
+
+
+def _kept_warnings(caplog):
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.WARNING and "more graph memory than" in r.getMessage()
+    ]
+
+
+def test_memory_the_profiling_capture_kept_is_reported(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    env = _profiled_with_kept(tmp_path, monkeypatch)
+    env.core.serving_capture()
+    mib = 1 << 20
+    memory = env.graphs.memory_report()
+    assert memory["profiling_call_total"] == 1274 * mib
+    assert memory["profiling_kept"] == 930 * mib
+    assert memory["serving_total"] == 280 * mib
+    assert memory["kept_and_serving"] == 1210 * mib
+    line = [m for m in caplog.messages if "serving capture captured" in m]
+    assert len(line) == 1 and "930.00 MiB" in line[0] and "1210.00 MiB" in line[0]
+    assert _kept_warnings(caplog) == []
+    # a release with nothing of the profiling capture left reads nothing
+    reads = len(env.fake.readings)
+    env.graphs.release_profiling()
+    assert len(env.fake.readings) == reads
+    assert env.graphs.memory_report()["profiling_kept"] == 930 * mib
+
+
+def test_kept_plus_serving_over_the_profiling_total_warns_and_starts(
+    tmp_path, monkeypatch, caplog
+):
+    env = _profiled_with_kept(tmp_path, monkeypatch)
+    env.fake.capture_cost = 50 << 20  # 400 MiB, of the 344 MiB left
+    env.core.serving_capture()
+    warned = _kept_warnings(caplog)
+    assert len(warned) == 1, warned
+    for text in ("930.00", "400.00", "1330.00", "1274.00", "56.00"):
+        assert f"{text} MiB" in warned[0], (text, warned[0])
+    assert "--gpu-memory-utilization" in warned[0]
+    assert "--kv-cache-memory-bytes" in warned[0]
+    env.core.post_warmup()
+
+
 def test_a_fixed_budget_needs_no_profiling_capture_and_warns(
     tmp_path, monkeypatch, caplog
 ):
@@ -407,6 +546,9 @@ def test_a_fixed_budget_needs_no_profiling_capture_and_warns(
     assert not env.core.estimate_runs()
     env.core.startup()
     assert env.graphs._profiling_figures is None
+    memory = env.graphs.memory_report()
+    assert memory["profiling_kept"] is None and memory["kept_and_serving"] is None
+    assert not any("kept" in message for message in caplog.messages)
     warned = [
         r for r in caplog.records if "not charged to the budget" in r.getMessage()
     ]

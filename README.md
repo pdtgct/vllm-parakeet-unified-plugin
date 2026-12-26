@@ -115,8 +115,12 @@ list. The Riva frontend's README gives the endpoints and the options that enable
 - No endpointing: a stream produces one final transcript, when it ends.
 - Core's `POST /v1/audio/transcriptions` is refused. The Riva frontend's file route accepts whole files.
 - English only, and only the published checkpoint.
-- No latency or capacity has been measured.
-- The served routes have been checked with three short clips, one at a time, not under load.
+- With the compiled encoder, the default, the server refuses `--max-num-seqs` above 388 at the default
+  geometry, and above 340 at the widest, `[70, 13, 13]`. vLLM's own default is 1024 on large GPUs such
+  as the H100, so set the option there. The [design](docs/high-level-design.md#limits) gives the cause.
+- Capacity is measured on one A40 only: with `--max-num-seqs 128`, 40 real-time streams at the default
+  geometry, with 95% of final transcripts within 560 ms of the final commit ([evidence](docs/evidence.md#latency-and-capacity-on-an-a40)).
+- The Riva endpoints have been checked with three short clips, one at a time, not under load.
 
 ## Documentation
 

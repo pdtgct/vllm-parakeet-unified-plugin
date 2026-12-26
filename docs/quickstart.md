@@ -70,9 +70,11 @@ vllm serve ./parakeet-unified-converted \
     --max-num-seqs 4
 ```
 
-**Keep `--max-num-seqs` at 4 or below in v0.1.0rc1.** The option limits how many streams the server runs
-at once. With 64 or 128 the server does not start: compiling the encoder fails with a
-`ConstraintViolationError`. vLLM's default is also larger than 4, so do not omit the option.
+`--max-num-seqs` limits how many streams the server runs at once. Always set it: vLLM's own default is above
+the highest value the compiled encoder accepts on some GPUs. **In v0.1.0rc1, a server fails to start if an
+earlier one on the same machine used a lower value**, because PyTorch's compile cache keeps the earlier limit:
+the error is a `ConstraintViolationError`. When you raise the value, also set `TORCH_COMPILE_CACHE_KEY_TAG` to
+a new value, such as `rows-64`.
 
 At startup the server compiles the encoder and captures CUDA graphs.
 
@@ -220,8 +222,11 @@ The conversion command and both serve commands ran on one A40. Three short clips
 environment, so step 1's vLLM build commands and the two client commands on this page have not been run as
 written.
 
-The other Riva endpoints, among them the file route, have not been run with this model on a GPU. No latency or
-capacity has been measured, and no test has served several clients at once over these endpoints.
+With `--max-num-seqs 128`, a later commit served 40 real-time streams over `/v1/realtime` on one A40, with 95% of
+final transcripts within 560 ms ([evidence](evidence.md#latency-and-capacity-on-an-a40)).
+
+The other Riva endpoints, among them the file route, have not been run with this model on a GPU, and no test
+has served several clients at once over the Riva endpoints.
 
 ## Next
 

@@ -386,9 +386,9 @@ def test_no_group_at_an_uncaptured_geometry_is_a_problem_when_one_is_expected():
 
 def memory_report():
     """Figures that pass: cells 1000 and margin charge 120 give call total
-    1120, which core charged; serving 900 is within it; core's KV budget is
-    its requested memory less consumed less peak activation (headroom 400
-    plus the estimate)."""
+    1120, which core charged; serving 900, and 1000 with the 100 kept, is
+    within it; core's KV budget is its requested memory less consumed less
+    peak activation (headroom 400 plus the estimate)."""
     report = {
         "memory": {
             "profiling_ran": True,
@@ -396,7 +396,9 @@ def memory_report():
             "margin_bytes": 100,
             "margin_charge": 120,
             "profiling_call_total": 1120,
+            "profiling_kept": 100,
             "serving_total": 900,
+            "kept_and_serving": 1000,
             "serving_excess": 0,
         },
         "sizes": {"device_bytes": 2000},
@@ -433,6 +435,14 @@ def test_a_measured_memory_report_has_no_problems():
         (
             lambda r, h, c: r["memory"].update({"serving_total": 2000}),
             "exceeds profiling",
+        ),
+        (
+            lambda r, h, c: r["memory"].update({"kept_and_serving": 1200}),
+            "kept plus serving exceeds",
+        ),
+        (
+            lambda r, h, c: r["memory"].update({"kept_and_serving": None}),
+            "kept_and_serving",
         ),
         # a margin that was not held: charge below its size
         (lambda r, h, c: r["memory"].update({"margin_charge": 0}), "not charged"),
@@ -481,6 +491,7 @@ def test_realistic_sizes_a_one_byte_estimate_fails_beyond_the_slack():
             "margin_bytes": 20 * mib,
             "margin_charge": 20 * mib,
             "profiling_call_total": 200 * mib,
+            "kept_and_serving": 190 * mib,
             "serving_total": 190 * mib,
         }
     )
@@ -576,6 +587,7 @@ def test_an_underfunded_serving_peak_fails_within_the_estimate_tolerance():
             "margin_charge": 20 * mib,
             "profiling_call_total": 200 * mib,
             "serving_total": 200 * mib,
+            "kept_and_serving": 200 * mib,
             "serving_excess": 0,
         },
         "sizes": {"device_bytes": 300 * mib},
