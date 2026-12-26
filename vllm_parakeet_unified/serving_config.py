@@ -172,8 +172,8 @@ def graph_errors(config: Any, *, enforce_eager: bool) -> list[str]:
 
 
 def first_subsampling_elements(numerics: ParakeetUnifiedConfig, window: int) -> int:
-    """Elements per row of the first subsampling output, the encoder's largest
-    tensor, for a window of ``window`` samples (``window // hop + 1`` mel
+    """Elements per row of the first subsampling output, the largest
+    subsampling tensor, for a window of ``window`` samples (``window // hop + 1`` mel
     frames; the layer halves both axes, rounding up)."""
     frames = window // numerics.hop_length + 1
     return (
@@ -185,7 +185,9 @@ def first_subsampling_elements(numerics: ParakeetUnifiedConfig, window: int) -> 
 
 def row_errors(config: ParakeetUnifiedServingConfig, max_num_seqs: int) -> list[str]:
     """The captured geometries whose compiled encoder cannot take
-    ``max_num_seqs`` rows: Inductor's CUDA code indexes with 32-bit integers."""
+    ``max_num_seqs`` rows. The frame is compiled on a two-row example. Inductor
+    picks 32-bit indexing when the example fits it, and then guards rows x
+    elements <= 2^31 - 1, so a larger row range fails at start."""
     if getattr(config, "parakeet_execution_arm", None) == "eager-graphed":
         return []
     errors = []

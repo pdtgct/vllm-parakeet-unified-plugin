@@ -160,36 +160,95 @@ def test_a_server_of_many_rows_compiles_and_serves(model, no_nnpack, rows):
     rig.assert_pages_equal(atol=1e-5)
 
 
-@pytest.mark.skipif(
+needs_compiler = pytest.mark.skipif(
     shutil.which(os.environ.get("CXX", "g++")) is None, reason="needs a C++ compiler"
 )
-def test_a_server_starts_beside_the_cache_of_one_with_fewer_rows(
-    model, no_nnpack, tmp_path, monkeypatch
-):
-    """Inductor's cache on disk outlives a server. An entry of a lower row
-    limit must not narrow the frame of a higher one, and the frame then
-    equals the uncompiled encoder on both sides of the lower limit."""
+
+
+@pytest.fixture
+def disk_cache(no_nnpack, tmp_path, monkeypatch):
+    """Inductor's and AOTAutograd's caches on, in an empty directory."""
+    import torch._functorch.config
+    import torch._inductor.config
+
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "inductor"))
-    window, context = G[NARROW].window_samples, G[NARROW].as_context()
+    with (
+        torch.compiler.config.patch(force_disable_caches=False),
+        torch._inductor.config.patch(fx_graph_cache=True),
+        torch._functorch.config.patch(enable_autograd_cache=True),
+    ):
+        yield
 
-    def features(rows: int):
-        gen = torch.Generator().manual_seed(rows)
-        wave = torch.randn(rows, window, generator=gen) * 0.1
-        return model.featurizer(wave, torch.full((rows,), window))
 
-    for limit in (4, 128):
-        torch._dynamo.reset()
-        encoder = C.CompiledEncoder(model.encoder, context, limit)
-        encoder.warm(features)
-        encoder.verify()
-        encoder.seal()
-        for rows in (2, 4, 5, 128)[: 2 if limit == 4 else 4]:
-            inputs = features(rows)
-            with torch.no_grad():
-                got, lengths = encoder(*inputs)
-                want, want_lengths = model.encoder(*inputs, context)
-            torch.testing.assert_close(got, want, rtol=0, atol=1e-4)
-            assert torch.equal(lengths, want_lengths)
+def _features(model, rows: int):
+    window = G[NARROW].window_samples
+    gen = torch.Generator().manual_seed(rows)
+    wave = torch.randn(rows, window, generator=gen) * 0.1
+    return model.featurizer(wave, torch.full((rows,), window))
+
+
+def _start(model, limit: int) -> tuple[C.CompiledEncoder, int]:
+    """Compile with Inductor as a new process does, with the disk caches the
+    only memory of earlier starts. Returns the encoder and the cache hits."""
+    from torch._dynamo.utils import counters
+
+    torch._dynamo.reset()
+    counters.clear()
+    encoder = C.CompiledEncoder(model.encoder, G[NARROW].as_context(), limit)
+    encoder.warm(lambda rows: _features(model, rows))
+    encoder.verify()
+    encoder.seal()
+    return encoder, (
+        counters["aot_autograd"]["autograd_cache_hit"]
+        + counters["inductor"]["fxgraph_cache_hit"]
+    )
+
+
+@needs_compiler
+def test_a_server_starts_beside_the_cache_of_one_with_fewer_rows(model, disk_cache):
+    """An entry of a lower row limit must not narrow the frame of a higher
+    one, and the frame then equals the uncompiled encoder on both sides of the
+    lower limit."""
+    assert _start(model, 4)[1] == 0
+    assert _start(model, 4)[1] > 0  # its entries are there to hit
+    encoder, hits = _start(model, 128)
+    assert hits == 0
+    for rows in (2, 4, 5, 128):
+        inputs = _features(model, rows)
+        with torch.no_grad():
+            got, lengths = encoder(*inputs)
+            want, want_lengths = model.encoder(*inputs, G[NARROW].as_context())
+        torch.testing.assert_close(got, want, rtol=0, atol=1e-4)
+        assert torch.equal(lengths, want_lengths)
+
+
+@needs_compiler
+def test_without_the_row_limit_in_the_key_the_start_fails(
+    model, disk_cache, monkeypatch
+):
+    """The control: with one key for every row limit, the entry of the
+    four-row start binds the frame of the 128-row start."""
+    backend_for = C.backend_for
+    monkeypatch.setattr(
+        C, "backend_for", lambda backend, _rows: backend_for(backend, 0)
+    )
+    _start(model, 4)
+    with pytest.raises(Exception, match=r"<= 128 satisfy .* <= 4"):
+        _start(model, 128)
+
+
+def test_a_configured_cache_tag_is_kept(monkeypatch):
+    """TORCH_COMPILE_CACHE_KEY_TAG sets ``cache_key_tag``; the row limit is
+    added to it for the compile only."""
+    from torch._dynamo.backends import registry
+
+    config = torch.compiler.config
+    monkeypatch.setattr(
+        registry, "lookup_backend", lambda _name: lambda *_: config.cache_key_tag
+    )
+    with config.patch(cache_key_tag="mine"):
+        assert C.backend_for(None, 8)(None, None) == "mine|parakeet-unified-rows:8"
+        assert config.cache_key_tag == "mine"
 
 
 def test_many_geometries_keep_the_seal_and_the_raised_limit(model):

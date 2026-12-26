@@ -305,7 +305,11 @@ def test_a_server_of_128_rows_starts_after_one_of_four(tmp_path):
         built["settings"].update(
             enforce_eager=False, max_num_seqs=rows, gpu_memory_utilization=0.9
         )
-        built["env"]["TORCHINDUCTOR_CACHE_DIR"] = str(cache)
+        built["env"].update(
+            TORCHINDUCTOR_CACHE_DIR=str(cache),
+            TORCHINDUCTOR_FX_GRAPH_CACHE="1",
+            TORCHINDUCTOR_AUTOGRAD_CACHE="1",
+        )
         built["reads"], built["after_reads"] = [], ["parakeet_graph_report"]
         reply = run_engine(evidence / f"engine-rows-{rows}", built)
         assert reply["ok"], (rows, reply.get("error"))

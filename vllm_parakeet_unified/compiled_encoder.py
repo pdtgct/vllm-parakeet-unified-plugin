@@ -124,7 +124,8 @@ class CompiledEncoder:
                 f"{self.frames}, expected {expected} (one single-row frame, and "
                 "one row-dynamic frame when max_num_seqs is at least 2); "
                 "torch.compile may be disabled (TORCHDYNAMO_DISABLE or "
-                "TORCH_COMPILE_DISABLE), which the compiled arm does not "
+                "TORCH_COMPILE_DISABLE) or its frames loaded from a package "
+                "(TORCH_CACHING_PRECOMPILE), which the compiled arm does not "
                 "support: select parakeet_execution_arm eager-graphed"
             )
 
@@ -133,11 +134,11 @@ def backend_for(backend: Any, max_rows: int) -> Callable[..., Any]:
     """The compiler a frame uses: Inductor with CUDA graphs off by default,
     or the named backend.
 
-    Inductor keeps compiled graphs on disk. The key of an entry leaves out the
-    row range the frame was marked with, but a hit adds the entry's range to
-    the new frame as a guard. An entry of a server with fewer rows would then
-    narrow this frame's range, and Dynamo would refuse the frame. The row
-    limit is therefore part of the key."""
+    Inductor and AOTAutograd cache compiled graphs. The key of an entry leaves
+    out the row range the frame was marked with, but a hit adds the entry's
+    range to the new frame as a guard. An entry of a server with fewer rows
+    would then narrow this frame's range, and Dynamo would refuse the frame.
+    The row limit is therefore part of the key."""
     from torch._dynamo.backends.registry import lookup_backend
 
     if backend is None:
