@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Encoder batches, memory peaks and compiled frames of the whole-file model,
-read on the worker. :class:`WholeFileSteps` is the engine's worker extension
-(core's ``worker_extension_cls``): ``support.engine_child`` calls its methods by
-name before and after the files."""
+"""Encoder batches, memory peaks, compiled frames and decoder results of the
+whole-file model, read on the worker. :class:`WholeFileSteps` is the engine's
+worker extension (core's ``worker_extension_cls``): ``support.engine_child``
+calls its methods by name before and after the files."""
 
 from __future__ import annotations
 
@@ -12,8 +12,15 @@ from typing import Any
 
 import torch
 
+from vllm_parakeet_unified.whole_file_graphs import (
+    ARM_EAGER,
+    SLICE_TRIPS,
+    WholeFileGraphs,
+)
+
 STEPS: list[dict[str, Any]] = []
-PROFILE: list[dict[str, Any]] = []
+#: Each decoded step's inputs and the decoder's result, on the host.
+DECODED: list[tuple[tuple[torch.Tensor, ...], dict[str, torch.Tensor]]] = []
 
 
 def _model(worker: Any) -> Any:
@@ -30,93 +37,156 @@ def _model(worker: Any) -> Any:
     raise RuntimeError("cannot reach the whole-file model")
 
 
-class _Peak:
-    """The allocator's peak above what was allocated at :meth:`start` (0 off
-    CUDA)."""
-
-    def __init__(self, device: torch.device) -> None:
-        self._device = device
-        self._base = 0
-
-    def start(self, already: int = 0) -> None:
-        """``already``: bytes of this step that the caller has allocated."""
-        if self._device.type == "cuda":
-            torch.cuda.synchronize(self._device)
-            torch.cuda.reset_peak_memory_stats(self._device)
-            self._base = int(torch.cuda.memory_allocated(self._device)) - already
-
-    def read(self) -> int:
-        if self._device.type != "cuda":
-            return 0
-        torch.cuda.synchronize(self._device)
-        return int(torch.cuda.max_memory_allocated(self._device)) - self._base
+def _result(decoder: Any) -> dict[str, torch.Tensor]:
+    """What a decoder holds after a step. Labels past a row's count are an
+    earlier step's."""
+    count = decoder.count.cpu()
+    past = torch.arange(decoder.labels.shape[1]) >= count.unsqueeze(1)
+    return {
+        "count": count,
+        "labels": decoder.labels.cpu().masked_fill(past, -1),
+        "finite": decoder.finite.cpu(),
+        "h": decoder.h.cpu(),
+        "c": decoder.c.cpu(),
+        "predicted": decoder.predicted.cpu(),
+    }
 
 
 def install(worker: Any) -> bool:
-    """Run the memory profile's batches once more and record the peak of each,
-    then record each step: its encoder batches and its peak from the start of
-    the encoder to the end of the decoder."""
-    from vllm_parakeet_unified import whole_file_serving as serving
-    from vllm_parakeet_unified.whole_file_config import (
-        MAX_SAMPLES,
-        bucket_samples,
-        encoder_batches,
-    )
+    """Record each step from here on: its encoder batches, its peak memory
+    above the idle engine and what its decoder read and wrote."""
+    from vllm_parakeet_unified.whole_file_config import encoder_batches
 
     model = _model(worker)
-    if getattr(model, "_steps_recorded", False):
+    if hasattr(model, "_idle_bytes"):
         return True
+    graphs = model._graphs
     device = next(model.core.parameters()).device
-    peak = _Peak(device)
-    for bucket, rows in serving.profile_batches(model._max_num_seqs):
-        samples = min(bucket_samples(bucket), MAX_SAMPLES)
-        peak.start()
-        model._run_files([torch.zeros(samples, device=device) for _ in range(rows)])
-        PROFILE.append({"bucket": bucket, "rows": rows, "peak_bytes": peak.read()})
+    cuda = device.type == "cuda"
+    model._idle_bytes = idle = 0
+    if cuda:
+        torch.cuda.synchronize(device)
+        torch.cuda.empty_cache()
+        idle = int(torch.cuda.memory_allocated(device))
+        free = torch.cuda.mem_get_info(device)[0]
+        # As core counts what it consumed: from the driver's free memory.
+        model._idle_bytes = int(worker.init_snapshot.free_memory) - int(free)
 
     embed: Callable[..., Any] = model.embed_multimodal
-    decode: Callable[..., Any] = model._decode_step
+    decode_step: Callable[..., Any] = model._decode_step
+    decode: Callable[..., Any] = graphs.decode
 
     def recording_embed(**kwargs: Any) -> Any:
-        # Core places the waveforms first; the profile's are placed after ``start``.
-        placed = [a for a in kwargs["audio"] if a.device.type == device.type]
-        peak.start(sum(a.numel() * a.element_size() for a in placed))
+        if cuda:
+            torch.cuda.synchronize(device)
+            torch.cuda.reset_peak_memory_stats(device)
         samples = [int(audio.shape[0]) for audio in kwargs["audio"]]
         STEPS.append(
             {
                 "batches": [
                     [bucket, len(files)] for bucket, files in encoder_batches(samples)
                 ],
-                "files": len(samples),
                 "peak_bytes": None,
             }
         )
         return embed(**kwargs)
 
-    def recording_decode(*args: Any, **kwargs: Any) -> Any:
+    def recording_decode_step(*args: Any, **kwargs: Any) -> Any:
         try:
-            return decode(*args, **kwargs)
+            return decode_step(*args, **kwargs)
         finally:
-            STEPS[-1]["peak_bytes"] = peak.read()
+            if cuda:
+                torch.cuda.synchronize(device)
+                peak = int(torch.cuda.max_memory_allocated(device)) - idle
+                STEPS[-1]["peak_bytes"] = peak
+
+    def recording_decode(*inputs: torch.Tensor) -> Any:
+        given = tuple(tensor.cpu().clone() for tensor in inputs)
+        decoder = decode(*inputs)
+        DECODED.append((given, _result(decoder)))
+        return decoder
 
     model.embed_multimodal = recording_embed
-    model._decode_step = recording_decode
-    model._steps_recorded = True
+    model._decode_step = recording_decode_step
+    graphs.decode = recording_decode
     return True
+
+
+class _SliceGraphs(WholeFileGraphs):
+    """The decoder's graph as a PyTorch without a WHILE node records it."""
+
+    _loops = False
+
+
+@torch.inference_mode()
+def check_decoder(worker: Any) -> dict[str, Any] | None:
+    """Decode every recorded step again, eagerly and with a graph of
+    ``SLICE_TRIPS`` trips, and name what differs from the eager result. ``None``
+    where nothing is captured."""
+    model = _model(worker)
+    graphs = model._graphs
+    if not graphs.graphed:
+        return None
+    decoder = graphs.decoder
+    device = decoder.projected.device
+    pool = stream = None
+    if device.type == "cuda":
+        pool = torch.cuda.graph_pool_handle()
+        stream = torch.cuda.current_stream(device)
+    slices = _SliceGraphs(
+        model.core,
+        rows=graphs.rows,
+        frames=graphs.frames,
+        labels=graphs.labels,
+        arm=ARM_EAGER,
+        vllm_config=graphs.vllm_config,
+        driver=type(graphs._driver)(),
+    )
+    slices.decoder = decoder
+    slices.capture(pool, stream, profile_only=False)
+    different: dict[str, list[list[Any]]] = {"served": [], "slice": []}
+    try:
+        for step, (inputs, served) in enumerate(DECODED):
+            placed = [tensor.to(device) for tensor in inputs]
+            decoder.load(*placed)
+            decoder.run()
+            want = _result(decoder)
+            sliced = _result(slices.decode(*placed))
+            for graph, got in (("served", served), ("slice", sliced)):
+                different[graph] += [
+                    [step, name]
+                    for name in want
+                    if not torch.equal(got[name], want[name])
+                ]
+    finally:
+        slices._release()
+    return {"steps": len(DECODED), "slice_trips": SLICE_TRIPS, **different}
 
 
 def report(worker: Any) -> dict[str, Any]:
     model = _model(worker)
     graphs = model._graphs
     return {
+        "torch": str(torch.__version__),
         "arm": graphs.arm,
         "captured": graphs._captured,
         "repeated_on_the_device": graphs._loops,
         "encoder_dtype": str(model.core.encoder.dtype),
         "frames": {str(b): list(e.frames) for b, e in graphs._encoders.items()},
         "compile_seconds": graphs.compile_seconds,
-        "profile": list(PROFILE),
+        "idle_bytes": model._idle_bytes,
+        "core": {
+            name: int(getattr(worker, name, 0) or 0)
+            for name in (
+                "total_consumed",
+                "peak_activation_memory",
+                "cudagraph_memory_estimate",
+                "available_kv_cache_memory_bytes",
+                "requested_memory",
+            )
+        },
         "steps": list(STEPS),
+        "decoder": check_decoder(worker),
         "tf32": {
             "NVIDIA_TF32_OVERRIDE": os.environ.get("NVIDIA_TF32_OVERRIDE"),
             "matmul_allow_tf32": bool(torch.backends.cuda.matmul.allow_tf32),

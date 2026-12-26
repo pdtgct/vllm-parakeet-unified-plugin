@@ -242,12 +242,7 @@ class WholeFileGraphs:
             decoder.reset()
             for _ in range(3):
                 decoder.trip()
-            self._graph = self._driver.capture(
-                self._record,
-                stream=stream,
-                graph_pool=graph_pool,
-                vllm_config=self.vllm_config,
-            )
+            self._graph = self._capture_graph(graph_pool, stream)
             self._captured = name
             self._validate(decoder)
             after = graph_memory.free_memory(device, stream)
@@ -255,6 +250,25 @@ class WholeFileGraphs:
         except Exception:
             self._release()
             raise
+
+    def _capture_graph(self, graph_pool: Any, stream: Any) -> Any:
+        try:
+            return self._driver.capture(
+                self._record,
+                stream=stream,
+                graph_pool=graph_pool,
+                vllm_config=self.vllm_config,
+            )
+        except Exception as error:
+            if not self._loops:
+                raise
+            # PyTorch has the node's API whether or not the driver has the node.
+            raise RuntimeError(
+                "the decoder's graph, which repeats its label trip in a "
+                f"conditional WHILE node, was not captured ({error}). The node "
+                "needs an NVIDIA driver for CUDA 12.4 or later. Remedies: a newer "
+                "driver, or --enforce-eager"
+            ) from error
 
     def _validate(self, decoder: FileDecoder) -> None:
         """Replay the graph over one row of two silent frames: it must end."""

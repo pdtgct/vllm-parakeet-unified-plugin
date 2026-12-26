@@ -143,6 +143,22 @@ def file_prompt(config: Any, audio: np.ndarray) -> Any:
     )
 
 
+def file_audio(spec: dict[str, Any]) -> np.ndarray:
+    """A file's samples: ``audio``, a 16 kHz file or several end to end, from
+    sample ``start`` on, repeated and cut to ``samples`` samples if given."""
+    import soundfile
+
+    paths = [spec["audio"]] if isinstance(spec["audio"], str) else spec["audio"]
+    parts = []
+    for path in paths:
+        audio, rate = soundfile.read(path, dtype="float32")
+        if rate != 16000:
+            raise ValueError(f"{path} is at {rate} Hz, not 16000")
+        parts.append(audio)
+    joined = np.roll(np.concatenate(parts), -int(spec.get("start", 0)))
+    return np.resize(joined, int(spec.get("samples", len(joined))))
+
+
 async def transcribe_file(engine: Any, samples: np.ndarray, request_id: str) -> dict:
     """One file as core's transcription route sends it: its token IDs, text
     and finish reason."""

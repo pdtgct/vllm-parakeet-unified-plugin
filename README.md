@@ -153,7 +153,7 @@ Live:
 
 Whole files:
 
-- Files have vLLM's default limits: an upload of 25 MB, 600 s of audio and 256 MiB decoded, whichever is
+- Files have vLLM's default limits: an upload of 25 MiB, 600 s of audio and 256 MiB decoded, whichever is
   reached first. 600 s is also the model's own limit: the server does not start with
   `VLLM_MAX_AUDIO_DECODE_DURATION_S` above it.
 - Live streams are refused.

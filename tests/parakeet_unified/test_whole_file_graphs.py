@@ -191,12 +191,14 @@ class _LoopGraph:
 
 
 class _LoopDriver(live.CudaGraphDriver):
+    graph_class = _LoopGraph
+
     def __init__(self, decoder):
         self.decoder = decoder
         self.replays = 0
 
     def capture(self, fn, *, stream, graph_pool, vllm_config):
-        _LoopGraph.current = graph = _LoopGraph()
+        _LoopGraph.current = graph = self.graph_class()
         fn()
         _LoopGraph.current = None
         return graph
@@ -206,6 +208,25 @@ class _LoopDriver(live.CudaGraphDriver):
         self.replays += 1
         while bool(self.decoder().unfinished()):
             self.decoder().trip()
+
+
+def test_a_failed_while_node_names_the_remedies(core, monkeypatch):
+    """PyTorch has the node, and the driver refuses it."""
+
+    class Refusing(_LoopGraph):
+        def begin_capture_to_while_node(self, pred):
+            raise RuntimeError("operation not supported")
+
+    monkeypatch.setattr(torch.cuda, "CUDAGraph", Refusing)
+    monkeypatch.setattr(_LoopDriver, "graph_class", Refusing)
+    graphs = _graphs(core)
+    graphs._driver = _LoopDriver(lambda: graphs.decoder)
+    graphs.allocate(CPU)
+    with pytest.raises(
+        RuntimeError, match="operation not supported.*CUDA 12.4.*--enforce-eager"
+    ):
+        graphs.capture(None, None, profile_only=True)
+    assert graphs._graph is None
 
 
 def test_the_device_repeats_one_trip_where_it_can(core, monkeypatch):

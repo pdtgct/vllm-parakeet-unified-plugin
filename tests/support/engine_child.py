@@ -22,11 +22,12 @@ The child reads a JSON request and writes a JSON reply:
   fed as one input-driven stream (``served_clients.stream_units``), or
   ``{"id", "audio", "realtime": true}``, fed on core's realtime path
   (``served_clients.transcribe_stream``), or ``{"id", "audio", "whole_file":
-  true}`` (and optionally ``"samples"``, the file repeated and cut to that many
-  samples, and ``"delay"``, seconds to wait first), one request of the
-  whole-file architecture; ``reads["streams"]`` holds each
-  stream's result by ID; a stream with a ``"failure"`` entry ``{"changed_call",
-  "geometry", "calls"}`` sends only its first ``calls`` units, the unit
+  true}``, one request of the whole-file architecture
+  (``served_clients.file_audio``), whose phase core holds until its last file is
+  queued, in order, if its streams have ``"held": true``; ``reads["streams"]``
+  holds each stream's result by ID; a stream with a ``"failure"`` entry
+  ``{"changed_call", "geometry", "calls"}`` sends only its first ``calls``
+  units, the unit
   ``changed_call`` (counting from 1) carrying the header of another admitted
   geometry, every unit queued at once; after its phase (it is expected to end
   in core's ``GenerationError``, which is caught for this stream only and
@@ -188,11 +189,10 @@ async def _run_streams(llm: Any, phases: Any, reply: dict[str, Any]) -> None:
         return np.tile(np.asarray(audio, dtype=np.float32), int(spec.get("repeat", 1)))
 
     async def run(spec: dict[str, Any]) -> Any:
-        samples = samples_of(spec)
         if spec.get("whole_file"):
-            await asyncio.sleep(float(spec.get("delay", 0)))
-            samples = np.resize(samples, int(spec.get("samples", len(samples))))
-            return await served_clients.transcribe_file(llm, samples, spec["id"])
+            audio = served_clients.file_audio(spec)
+            return await served_clients.transcribe_file(llm, audio, spec["id"])
+        samples = samples_of(spec)
         if spec.get("realtime"):
             from vllm_parakeet_unified.serving_model import (
                 ParakeetUnifiedForRNNT,
@@ -240,8 +240,22 @@ async def _run_streams(llm: Any, phases: Any, reply: dict[str, Any]) -> None:
                 "failed": f"{type(error).__name__}: {error}",
             }
 
+    async def held(phase: list[dict[str, Any]]) -> list[Any]:
+        """Queue the phase's streams one by one while core schedules nothing."""
+        await llm.pause_generation(mode="keep", clear_cache=False)
+        tasks: list[asyncio.Task] = []
+        for spec in phase:
+            tasks.append(asyncio.create_task(run(spec)))
+            queued = llm.output_processor.get_num_unfinished_requests
+            while queued() < len(tasks) and not tasks[-1].done():
+                await asyncio.sleep(0.001)
+        await llm.resume_generation()
+        return tasks
+
     for phase in phases:
-        outcomes = await asyncio.gather(*(run(spec) for spec in phase))
+        waits = all(spec.get("held") for spec in phase)
+        streams = await held(phase) if waits else [run(spec) for spec in phase]
+        outcomes = await asyncio.gather(*streams)
         for spec, outcome in zip(phase, outcomes, strict=True):
             results[spec["id"]] = outcome
         for spec in phase:

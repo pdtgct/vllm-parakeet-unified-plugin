@@ -164,6 +164,28 @@ def test_an_encoded_file_has_its_physical_frames_and_ignores_its_batch():
         torch.testing.assert_close(item[:valid], alone[:valid], atol=1e-5, rtol=1e-4)
 
 
+def test_an_encoded_file_ignores_the_length_it_is_padded_to():
+    """The same files at each of the first four buckets: the padding changes
+    neither the valid frames nor the labels."""
+    core = _model()
+    generator = torch.Generator().manual_seed(13)
+    counts = [160_000, 40_000, 5_000]
+    audios = [torch.randn(n, generator=generator) * 0.1 for n in counts]
+    valid = [W.valid_frames(n) for n in counts]
+    want, labels = [], []
+    for bucket in W.BUCKETS[:4]:
+        wave, lengths = F.pad_batch(audios, bucket, torch.device("cpu"))
+        encoded, frames = core.encoder(*core.featurizer(wave, lengths))
+        assert tuple(encoded.shape) == (len(counts), core.cfg.d_model, bucket)
+        assert frames.tolist() == valid
+        got = [row.transpose(0, 1)[:n] for row, n in zip(encoded, valid, strict=True)]
+        want, labels = want or got, labels or _decode(core, got, valid)[0]
+        for item, first in zip(got, want, strict=True):
+            torch.testing.assert_close(item, first, atol=1e-5, rtol=1e-4)
+        assert _decode(core, got, valid)[0] == labels
+    assert any(labels)
+
+
 # ----------------------------------------------------------------- NeMo
 
 

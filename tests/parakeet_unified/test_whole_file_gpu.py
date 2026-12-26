@@ -3,16 +3,17 @@
 
 One engine of 66 rows in a child process for each arm: ``--enforce-eager``, the
 default (compiled encoders and the decoder's captured graph) and the default
-with the float16 encoder. Each serves the same files:
+with the float16 encoder. Each serves the same files, in steps the test fixes:
+every clip of the saved NeMo offline references, and files of 7 to 600 s in
+batches of different sizes, the fullest batch among them
+(``support.whole_file_checks`` holds the files, the gates and the tolerances).
 
-* every clip of the saved NeMo offline references, sent together,
-* 7.44 s, 30 s and 54.4 s files together,
-* a 600 s file, then 65 files of 30 s, the largest batch the memory profile
-  runs, sent while the first is encoded,
-* eight 600 s files, of which one step holds three.
-
-The longer files are clips repeated to the length, so they have no NeMo
-reference and are compared with the eager arm.
+* The clips equal NeMo's transcripts, and the longer files the eager arm's.
+* A 300 s and a 600 s file equal the offline model's, one file at a time,
+  outside the engine and without padding.
+* Files with the same audio have the same transcript in every batch.
+* Each step's captured decoder equals the eager decoder on the same frames.
+* Each step's memory is within what core charged at the start.
 
 Needs CUDA, ``PARAKEET_UNIFIED_CKPT``, ``PARAKEET_UNIFIED_CLIPS`` and
 ``PARAKEET_UNIFIED_REF`` (as ``test_offline_parity``). With
@@ -28,6 +29,10 @@ from pathlib import Path
 import pytest
 
 torch = pytest.importorskip("torch")
+pytest.importorskip("vllm")
+
+from support import whole_file_checks as checks  # noqa: E402
+from support.whole_file_checks import ARMS  # noqa: E402
 
 pytestmark = [pytest.mark.gpu, pytest.mark.engine]
 
@@ -35,42 +40,10 @@ CKPT = os.environ.get("PARAKEET_UNIFIED_CKPT")
 CLIPS = os.environ.get("PARAKEET_UNIFIED_CLIPS")
 REF = os.environ.get("PARAKEET_UNIFIED_REF")
 
-ROWS = 66
-RATE = 16_000
-#: Each arm's ``enforce_eager``, encoder dtype and the most labels in a thousand
-#: that differ from the eager arm. A label whose two best scores are nearly
-#: equal can differ between two compilations of one encoder.
-ARMS = {
-    "eager": (True, "float32", 0),
-    "compiled": (False, "float32", 2),
-    "compiled-float16": (False, "float16", 10),
-}
-
-
-def settings(model_dir: Path, arm: str) -> dict:
-    from vllm_parakeet_unified.identity import WHOLE_FILE_ARCHITECTURE
-
-    enforce_eager, dtype, _ = ARMS[arm]
-    overrides: dict = {"architectures": [WHOLE_FILE_ARCHITECTURE]}
-    if dtype != "float32":
-        overrides["experimental_encoder_compute_dtype"] = dtype
-    return {
-        "model": str(model_dir),
-        "config_format": "parakeet_unified",
-        "tokenizer_mode": "parakeet_unified",
-        "dtype": "float32",
-        "hf_overrides": overrides,
-        "enforce_eager": enforce_eager,
-        "async_scheduling": True,
-        "enable_chunked_prefill": False,
-        "enable_prefix_caching": False,
-        "max_num_batched_tokens": 24_576,
-        "max_model_len": 7_600,
-        "max_num_seqs": ROWS,
-        "num_gpu_blocks_override": ROWS + 1,
-        "gpu_memory_utilization": 0.9,
-        "worker_extension_cls": "support.whole_file_steps.WholeFileSteps",
-    }
+needs = pytest.mark.skipif(
+    not (torch.cuda.is_available() and CKPT and CLIPS and REF),
+    reason="needs CUDA, PARAKEET_UNIFIED_CKPT, _CLIPS and _REF",
+)
 
 
 def clips() -> list[dict]:
@@ -81,62 +54,22 @@ def clips() -> list[dict]:
     ]
 
 
-def phases(files: list[dict]) -> list[list[dict]]:
-    from vllm_parakeet_unified.whole_file_config import MAX_SECONDS
-
-    def cut(name: str, count: int, seconds: float, delay: float = 0) -> list[dict]:
-        return [
-            {
-                "id": f"{name}-{n}",
-                "audio": files[n % len(files)]["audio"],
-                "samples": round(seconds * RATE),
-                "delay": delay,
-            }
-            for n in range(count)
-        ]
-
-    built = [
-        [{**clip, "id": f"clip-{clip['id']}"} for clip in files],
-        [*cut("s7", 22, 7.44), *cut("s30", 11, 30), *cut("s54", 11, 54.4)],
-        [*cut("first", 1, MAX_SECONDS), *cut("full", ROWS - 1, 30, delay=0.3)],
-        cut("longest", 8, MAX_SECONDS),
-    ]
-    return [[{**spec, "whole_file": True} for spec in phase] for phase in built]
+def files() -> list[dict]:
+    return [spec for phase in checks.phases(clips()) for spec in phase]
 
 
-def request(model_dir: Path, arm: str, files: list[dict]) -> dict:
+def request(model_dir: Path, arm: str) -> dict:
+    env = {"NVIDIA_TF32_OVERRIDE": "0"}
+    if ARMS[arm].estimates_graphs:
+        env["VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS"] = "1"
     return {
         "mode": "async",
-        "settings": settings(model_dir, arm),
-        "env": {"NVIDIA_TF32_OVERRIDE": "0"},
+        "settings": checks.settings(model_dir, arm),
+        "env": env,
         "reads": ["whole_file_record_steps"],
-        "streams": phases(files),
+        "streams": checks.phases(clips()),
         "after_reads": ["whole_file_report"],
     }
-
-
-def edits(got: list[int], want: list[int]) -> int:
-    """The Levenshtein distance of two label sequences."""
-    row = list(range(len(want) + 1))
-    for i, label in enumerate(got, start=1):
-        above, row[0] = row[0], i
-        for j, other in enumerate(want, start=1):
-            above, row[j] = (
-                row[j],
-                min(row[j] + 1, row[j - 1] + 1, above + (label != other)),
-            )
-    return row[-1]
-
-
-def differences(reply: dict, wanted: dict[str, list[int]]) -> dict[str, list[int]]:
-    """``{file: [labels that differ, reference labels]}`` of the files that
-    differ from ``wanted``."""
-    got = reply["reads"]["streams"]
-    found = {
-        name: [edits(got[name]["token_ids"], labels), len(labels)]
-        for name, labels in wanted.items()
-    }
-    return {name: counts for name, counts in found.items() if counts[0]}
 
 
 @pytest.fixture(scope="module")
@@ -154,7 +87,7 @@ def served(tmp_path_factory):
     def run(arm: str) -> dict:
         if arm not in replies:
             replies[arm] = run_engine(
-                evidence / f"whole-file-{arm}", request(model_dir, arm, clips())
+                evidence / f"whole-file-{arm}", request(model_dir, arm)
             )
         reply = replies[arm]
         assert reply["ok"], reply.get("error")
@@ -164,24 +97,13 @@ def served(tmp_path_factory):
     return run
 
 
-needs = pytest.mark.skipif(
-    not (torch.cuda.is_available() and CKPT and CLIPS and REF),
-    reason="needs CUDA, PARAKEET_UNIFIED_CKPT, _CLIPS and _REF",
-)
+def labels(reply: dict) -> dict[str, list[int]]:
+    return {n: r["token_ids"] for n, r in reply["reads"]["streams"].items()}
 
 
-def write(served, name: str, value: object) -> None:
-    (served.evidence / f"whole-file-{name}.json").write_text(json.dumps(value))
-
-
-@needs
-@pytest.mark.parametrize("arm", ARMS)
-def test_every_file_equals_its_reference(served, arm):
-    reply = served(arm)
-    streams = reply["reads"]["streams"]
-    assert set(streams) == {s["id"] for phase in phases(clips()) for s in phase}
-    assert {r["finish_reason"] for r in streams.values()} == {"stop"}
-    references = {
+def nemo() -> dict[str, list[int]]:
+    """The references' token IDs, by file."""
+    return {
         f"clip-{clip['id']}": [
             int(i)
             for i in torch.load(
@@ -190,65 +112,86 @@ def test_every_file_equals_its_reference(served, arm):
         ]
         for clip in clips()
     }
-    against_nemo = differences(reply, references)
-    eager = {
-        name: result["token_ids"]
-        for name, result in served("eager")["reads"]["streams"].items()
-    }
-    against_eager = differences(reply, eager)
-    write(served, f"{arm}-differences", {"nemo": against_nemo, "eager": against_eager})
-    assert all(eager.values())
-    allowed = ARMS[arm][2]
-    changed = sum(edited for edited, _ in against_eager.values())
-    assert 1000 * changed <= allowed * sum(map(len, eager.values())), against_eager
-    if ARMS[arm][1] == "float32":
-        assert against_nemo == {}
-    else:
-        changed = sum(edited for edited, _ in against_nemo.values())
-        assert 1000 * changed <= allowed * sum(map(len, references.values()))
+
+
+@pytest.fixture(scope="module")
+def offline():
+    """``checks.ALONE`` by the float32 offline model in this process, one file
+    at a time, at its own length and with the single-row decoder."""
+    from support.served_clients import file_audio
+
+    from vllm_parakeet_unified.compiled_encoder import disable_tf32
+    from vllm_parakeet_unified.model import ParakeetUnifiedOffline
+
+    disable_tf32()
+    model = ParakeetUnifiedOffline.from_nemo(CKPT).cuda()
+    wanted = {spec["id"]: spec for spec in files() if spec["id"] in checks.ALONE}
+    with torch.device("cuda"):
+        found = {
+            name: model.transcribe(torch.from_numpy(file_audio(spec)).cuda()).ids
+            for name, spec in wanted.items()
+        }
+    del model
+    torch.cuda.empty_cache()
+    return found
 
 
 @needs
 @pytest.mark.parametrize("arm", ARMS)
-def test_the_profile_covers_every_step_and_nothing_compiles_later(served, arm):
-    from vllm_parakeet_unified.graphs import ARM_COMPILED, SERVING_CAPTURE
-    from vllm_parakeet_unified.whole_file_config import BUCKETS, max_batch_rows
-
+def test_every_file_equals_its_references(served, offline, arm):
     reply = served(arm)
-    (report,) = reply["reads"]["whole_file_report"]
-    enforce_eager, dtype, _ = ARMS[arm]
-    write(
-        served,
-        f"{arm}-start",
-        {
-            "start_seconds": reply["start_seconds"],
-            "compile_seconds": report["compile_seconds"],
-            "repeated_on_the_device": report["repeated_on_the_device"],
-            "profile": report["profile"],
-            "steps": report["steps"],
-        },
+    streams = reply["reads"]["streams"]
+    assert set(streams) == {spec["id"] for spec in files()}
+    assert {r["finish_reason"] for r in streams.values()} == {"stop"}
+    got, tolerance = labels(reply), ARMS[arm].changed_per_thousand
+    # The clips are too few for a figure in 1,000, so their own allowances and
+    # the total over every file bound the float16 arm.
+    exact = ARMS[arm].encoder_dtype == "float32"
+    problems = {
+        "nemo": checks.transcript_problems(
+            got, nemo(), None if exact else float("inf")
+        ),
+        # Another padding gives the encoder's matrix products other shapes, so
+        # its output is equal to about 1e-6, not bit for bit. The labels are.
+        "offline": checks.transcript_problems(
+            got, offline, None if tolerance is None else float("inf")
+        ),
+        "batch sizes": checks.batch_size_problems(got, checks.same_audio(files())),
+    }
+    if arm != "eager":
+        problems["eager"] = checks.transcript_problems(
+            got, labels(served("eager")), tolerance
+        )
+    (served.evidence / f"whole-file-{arm}-transcripts.json").write_text(
+        json.dumps(problems)
     )
-    assert report["encoder_dtype"] == f"torch.{dtype}"
-    assert report["tf32"]["NVIDIA_TF32_OVERRIDE"] == "0"
-    if enforce_eager:
-        assert (report["arm"], report["captured"], report["frames"]) == (None, None, {})
-    else:
-        assert (report["arm"], report["captured"]) == (ARM_COMPILED, SERVING_CAPTURE)
-        # Each frame compiled once. A later compilation raises and would have
-        # failed its files.
-        assert report["frames"] == {
-            str(bucket): ["singleton", "dynamic"][: min(max_batch_rows(bucket), 2)]
-            for bucket in BUCKETS
-        }
-    steps = report["steps"]
-    assert sum(step["files"] for step in steps) == len(reply["reads"]["streams"])
-    # The queued 600 s files run three a step, each encoded alone, and some batch
-    # has at least half the frames of the profile's fullest.
-    longest = [[b for b in step["batches"] if b[0] == BUCKETS[-1]] for step in steps]
-    assert max(longest, key=len) == [[BUCKETS[-1], 1]] * 3
-    frames = [bucket * rows for step in steps for bucket, rows in step["batches"]]
-    fullest = max(p["bucket"] * p["rows"] for p in report["profile"])
-    assert max(frames) >= fullest // 2, sorted(frames)[-3:]
-    profile = max(p["peak_bytes"] for p in report["profile"])
-    peaks = [step["peak_bytes"] for step in steps]
-    assert 0 < max(peaks) <= profile, (max(peaks), profile)
+    assert not any(problems.values()), problems
+
+
+@needs
+@pytest.mark.parametrize("arm", ARMS)
+def test_every_step_was_charged_compiled_and_decoded_as_eager(served, arm):
+    from support.served_clients import file_audio
+
+    (report,) = served(arm)["reads"]["whole_file_report"]
+    expected = [
+        step
+        for phase in checks.phases(clips())
+        for step in checks.steps([len(file_audio(spec)) for spec in phase])
+    ]
+    problems = {
+        "steps": checks.step_problems(report, expected),
+        "compilation": checks.compile_problems(report, ARMS[arm]),
+        "decoder": checks.decoder_problems(report, ARMS[arm]),
+        "memory": checks.memory_problems(report, ARMS[arm]),
+    }
+    (served.evidence / f"whole-file-{arm}-steps.json").write_text(
+        json.dumps(
+            {
+                "start_seconds": served(arm)["start_seconds"],
+                "problems": problems,
+                "report": report,
+            }
+        )
+    )
+    assert not any(problems.values()), problems

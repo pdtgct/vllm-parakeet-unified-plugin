@@ -288,7 +288,7 @@ A file has vLLM's default limits, and the first one reached applies:
 
 | Limit | Default | Variable |
 | --- | --- | --- |
-| Upload | 25 MB | `VLLM_MAX_AUDIO_CLIP_FILESIZE_MB` |
+| Upload | 25 MiB | `VLLM_MAX_AUDIO_CLIP_FILESIZE_MB` |
 | Duration | 600 s | `VLLM_MAX_AUDIO_DECODE_DURATION_S` |
 | Decoded audio, as 32-bit samples of every channel | 256 MiB | `VLLM_MAX_AUDIO_DECODE_BYTES` |
 

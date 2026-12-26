@@ -225,6 +225,9 @@ input and closes, so its transcript is one row. Core ignores a client's token li
 transcript is complete or an error. The row bound is 75,000 labels: 10 for each of the 7,500 frames of 600 s,
 which is the most that the decoder can emit.
 
+**An upload to core's route is at most 25 MiB,** vLLM's default (`VLLM_MAX_AUDIO_CLIP_FILESIZE_MB`). Core checks it
+before it decodes the file. The frontend has an upload limit of its own.
+
 **The longest file is 600 s,** vLLM's default limit of decoded audio. `MAX_SECONDS` in `whole_file_config.py`
 holds it, and the longest bucket, the row bound and the smallest `--max-model-len` follow. The server does not start
 when `VLLM_MAX_AUDIO_DECODE_DURATION_S` is higher, because vLLM would then accept files that the model refuses.
@@ -246,6 +249,11 @@ step therefore runs both.
 frames, so the number of label trips is that of the longest row, not a sum over rows. A row whose values are not
 finite fails alone.
 
+**The width of a step's result.** Core converts every column that the sampler returns to Python integers, for each
+row. The row bound is 75,000, so the sampler returns fewer columns: ten for each valid frame of the longest file in
+the step. The width therefore follows the longest file, not the longest transcript, and a short file beside a 600 s
+file is converted at the full 75,000.
+
 **The page is one integer that nothing reads.** Nothing of a file outlives its step. The page exists so that core
 counts slots, admits a file by slot and never preempts one. Core would divide the free memory by its eight bytes,
 so `--num-gpu-blocks-override` has to give the count.
@@ -255,7 +263,9 @@ except at 600 s, for a varying number of files: 13 frames for 66 files. A later 
 outside its own graphs, so these frames are not captured. The decoder is one CUDA graph for every step, because
 row count, lengths and offsets are values in its buffers. The graph holds one label trip that the device repeats
 while a file has a frame left. Where PyTorch cannot record such a loop, the graph holds 32 trips and the host
-replays it until every file is done. `parakeet_execution_arm` and `--enforce-eager` apply as in the live mode.
+replays it until every file is done. PyTorch 2.14 can record it, but the loop also needs an NVIDIA driver for
+CUDA 12.4 or later. With an older driver the server does not start, and the error names the two remedies: a newer
+driver, or `--enforce-eager`. `parakeet_execution_arm` and `--enforce-eager` apply as in the live mode.
 
 **Repeated audio is encoded again.** Core's multimodal processor cache is off, so each request's file has its own
 identity.
