@@ -25,7 +25,7 @@ registration stops with an error that names what is missing.
 | --- | --- |
 | vLLM core | [`pdtgct/vllm`](https://github.com/pdtgct/vllm), branch `stage2-d4-token-values-20261214`, commit `fab1cba8362a36f888c1fccd2c4e9f6c5b881782`. It is based on upstream commit `842f74fa8dff2c6792bd68b021c92d8fbf2b93bc`, whose precompiled wheel (variant `cu132`) it installs over. |
 | [Nemotron streaming plugin](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin) | The commit in this package's `pyproject.toml`. pip installs it as a dependency. This package uses its RNN-T decoder, state layer and session code. |
-| [`vllm-riva-frontend`](https://github.com/pdtgct/vllm-riva-frontend) | v0.5.0rc2, commit `1f7a89a87dddef521c83a50e36fd95c755414109`. Needed only for the Riva endpoints. The whole-file mode needs a later release. |
+| [`vllm-riva-frontend`](https://github.com/pdtgct/vllm-riva-frontend) | v0.5.0rc2, commit `1f7a89a87dddef521c83a50e36fd95c755414109`. Needed only for the Riva endpoints. The whole-file mode needs a later commit, which the [quick start](docs/quickstart.md#7-transcribe-whole-files) names. |
 
 ## Quick start
 
@@ -103,8 +103,9 @@ list. The Riva frontend's README gives the endpoints and the options that enable
 ### Whole files
 
 `--hf-overrides '{"architectures": ["ParakeetUnifiedWholeFileForRNNT"]}'` serves the same converted
-directory in the whole-file mode. The [quick start](docs/quickstart.md#7-transcribe-whole-files) has the
-complete command, whose other numbers this mode needs too. A file reaches it through core's
+directory in the whole-file mode. This mode is newer than v0.1.0rc2. The
+[quick start](docs/quickstart.md#7-transcribe-whole-files) names the commits to install and has the complete
+command, whose other numbers this mode needs too. A file reaches it through core's
 `POST /v1/audio/transcriptions` or, with a frontend release after v0.5.0rc2, through the frontend's
 `Recognize` and `POST /plugins/riva/v1/audio/transcriptions`. The
 [design](docs/high-level-design.md#whole-files) describes it.
@@ -122,7 +123,8 @@ Those that name a geometry or a capture size are for the live mode; the whole-fi
   them.
 - `--hf-overrides '{"experimental_encoder_compute_dtype": "float16"}'` holds the encoder's weights at float16
   and computes the encoder at float16. This option is **experimental** and newer than v0.1.0rc2: to use it, install
-  the plugin from commit `f08190d5ede820a133294640544b834ff03bc9fc` in place of the tag. It is off by default: the default is
+  the plugin from commit `f08190d5ede820a133294640544b834ff03bc9fc` in place of the tag. For whole files, install the later
+  commit that step 7 of the quick start names instead. The option is off by default: the default is
   `"float32"`. On one A40 it served at least 120 real-time streams within the limits where float32 served 40, with
   the same word error rate ([evidence](docs/evidence.md#the-float16-encoder-on-an-a40)). In the whole-file mode it
   raised 496 times real time to 845. It has been measured on one A40 at a time, with read speech, and in the live

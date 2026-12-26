@@ -219,9 +219,18 @@ The server above transcribes audio while it arrives, from a short window of rece
 same converted checkpoint has a second mode. It encodes each file once with full context, which is the model's
 offline mode, and decodes many files together. A server runs one mode: this one refuses live streams.
 
-This mode needs a release of the frontend after v0.5.0rc2. vLLM does not load the frontend up to that release
-on a server without live streams, and says so in its log; vLLM's own file route still works there. Stop the
-server and start this one:
+This mode is newer than plugin release v0.1.0rc2 and frontend release v0.5.0rc2, which steps 1 and 6 install. Until
+both have a new release, install the commits that were measured, in the server's environment. The version numbers
+did not change, so pip replaces the packages only with `--force-reinstall`:
+
+```bash
+pip install --force-reinstall --no-deps \
+    "git+https://github.com/pdtgct/vllm-parakeet-unified-plugin.git@abdbdc9b5a0bc9191428560e3c061540e3b7c78c" \
+    "git+https://github.com/pdtgct/vllm-riva-frontend.git@3bb8b64d707baebc1195d9b92f381ee0ba6610d2"
+```
+
+With frontend v0.5.0rc2, vLLM does not load the frontend on a server without live streams, and says so in its log;
+only vLLM's own file route works there. Stop the server and start this one:
 
 ```bash
 VLLM_PLUGINS=parakeet_unified,riva_frontend \
