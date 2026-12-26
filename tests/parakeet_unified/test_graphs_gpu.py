@@ -8,8 +8,9 @@ together, each alone, four full-window streams, one realtime stream) must give
 the references' labels, as the eager runner does. The worker's report then
 shows the cells captured are the cells expected, that steps replayed them,
 and that no step ran eagerly or at an uncaptured geometry. OR-9f starts an engine
-of four rows and then one of 128 on the same compile cache. OR-9e is the same
-engine under the configuration where core sizes the KV cache from the memory
+of four rows and then one of 128 on the same compile cache. OR-17 runs speech
+at every captured size of a 128-row engine whose encoder is float16. OR-9e is the
+engine of OR-9c under the configuration where core sizes the KV cache from the memory
 left after the captures (extensible KV cache off, no fixed KV-cache bytes,
 graph memory estimated by core).
 
@@ -32,6 +33,7 @@ pytestmark = [pytest.mark.gpu, pytest.mark.engine]
 
 CKPT = os.environ.get("PARAKEET_UNIFIED_CKPT")
 FRAMES = os.environ.get("PARAKEET_UNIFIED_FRAMES")
+SIZE_REFERENCE = os.environ.get("PARAKEET_UNIFIED_SIZE_REFERENCE")
 GEOMETRIES = ("70_7_7", "70_13_13")
 #: Another admitted geometry with the default's chunk: the failure stream's
 #: second call names it, the host takes it and the device's stamp check fails it.
@@ -319,6 +321,67 @@ def test_a_server_of_128_rows_starts_after_one_of_four(tmp_path):
         assert report["arm"] == "compiled-graphed"
         assert report["sizes"]["rows"] == rows
         assert cache.is_dir() and any(cache.iterdir())
+
+
+def size_request(model_dir: Path, rows: int) -> dict:
+    """OR-17: one float16 engine that runs only the check on its worker."""
+    from parakeet_unified.test_serving_gpu import settings as eager_settings
+
+    # half the GPU's memory is left for the check's own graphs and pools
+    config = eager_settings(model_dir)
+    config.update(
+        enforce_eager=False,
+        max_num_seqs=rows,
+        hf_overrides={"experimental_encoder_compute_dtype": "float16"},
+    )
+    return {
+        "mode": "async",
+        "settings": config,
+        "env": {
+            "NVIDIA_TF32_OVERRIDE": "0",
+            "PARAKEET_UNIFIED_SIZE_REFERENCE": str(SIZE_REFERENCE),
+        },
+        "reads": [],
+        "streams": [],
+        "after_reads": ["parakeet_graph_report", "parakeet_size_check"],
+    }
+
+
+def check_sizes(reply: dict, rows: int) -> None:
+    from support.parakeet_size_check import evaluate_sizes
+    from vllm_nemotron_asr_streaming import capture_sizes
+
+    (report,) = reply["reads"]["parakeet_graph_report"]
+    assert report["arm"] == "compiled-graphed"
+    assert report["cells"] == report["expected_cells"]
+    assert report["sizes"]["rows"] == rows
+    (result,) = reply["reads"]["parakeet_size_check"]
+    for numerics in (report["sizes"], result["numerics"]):
+        assert numerics["encoder_dtype"] == "float16"
+        assert numerics["fp16_reductions"] is False
+    sizes = capture_sizes.encoder_capture_sizes(rows, "vllm")
+    assert evaluate_sizes(result, sizes) == []
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.skipif(
+    not (CKPT and SIZE_REFERENCE), reason="needs the checkpoint and size reference"
+)
+def test_fp16_encoder_at_every_captured_size(tmp_path):
+    """OR-17."""
+    from support.engine_child import run_engine
+    from support.parakeet_size_check import summary
+
+    from vllm_parakeet_unified.convert import convert
+
+    model_dir = convert(CKPT, tmp_path / "converted")
+    evidence = Path(os.environ.get("PARAKEET_UNIFIED_EVIDENCE") or tmp_path)
+    reply = run_engine(evidence / "engine-fp16-sizes", size_request(model_dir, 128))
+    (evidence / "reply-fp16-sizes.json").write_text(json.dumps(reply, indent=1))
+    assert reply["ok"], reply.get("error")
+    differing = summary(reply["reads"]["parakeet_size_check"][0])
+    print("speech streams that differ, and that ran, by size:", json.dumps(differing))
+    check_sizes(reply, 128)
 
 
 @needs

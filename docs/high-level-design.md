@@ -133,6 +133,36 @@ the device stores only a flag in its page, so later calls of the stream, which c
 launched, fail as well. Other streams are unaffected. An exception that leaves the model ends the
 engine.
 
+### Encoder precision
+
+`experimental_encoder_compute_dtype` in `--hf-overrides` sets the dtype of the encoder's weights and
+compute: `"float32"`, the default, or `"float16"`. The float16 encoder is experimental. On one A40 it
+kept the word error rate of float32 and served at least three times as many real-time streams
+([evidence](evidence.md#the-float16-encoder-on-an-a40)).
+
+| Part | Dtype |
+| --- | --- |
+| Waveform, log-mel features and their normalization | float32 |
+| Encoder weights, buffers and compute | the option's |
+| Positional sinusoids | computed at float32, because their arguments lose accuracy at float16, then cast to the option's |
+| Encoder output on return, decoder, joint and page | float32 |
+
+- The encoder's parameters hold the dtype. The encoder casts the features on entry and its output on
+  return, and has no other code for float16. At float32 each cast returns its input.
+- The model is built at float32 and cast before the checkpoint loads into it. The lower memory use
+  therefore applies to what the model keeps, not to the peak during construction.
+- The page holds no encoder state, so its layout and size do not change. `experimental_encoder_state_dtype`,
+  an option of the Nemotron plugin, is refused at any value but `"float32"`.
+- `torch.nn`'s LayerNorm computes its statistics at float32 on the compiled path, and BatchNorm uses
+  stored ones. Hand-written float16 versions could overflow: the squares of values that reach the
+  LayerNorms can exceed float16's largest value.
+- With a float16 encoder, the server sets
+  `torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction` to false. PyTorch's default lets
+  cuBLAS split a float16 sum over several kernels and add the parts at float16, which can overflow or lose
+  accuracy. The setting is made before the encoder is compiled and captured, because a graph replays the
+  kernels chosen at its capture. It covers matrix products, not convolutions.
+- The line that the server logs after each capture ends with the encoder's dtype and this setting.
+
 ### CUDA graphs
 
 Without `--enforce-eager`, core's capture hook records one graph for each captured geometry and
@@ -145,7 +175,8 @@ workspace rows.
   Each compiled geometry has one frame for a single row and one for 2 to `--max-num-seqs` rows.
   Inductor's own caches (FX graph and AOTAutograd, local and remote) keep compiled code between
   servers, and reusing an entry also applies the row range it was compiled for. The row limit is
-  therefore part of their key, so a server never reuses their entry of a server with another limit.
+  therefore part of their key, so a server never reuses their entry of a server with another limit. The
+  encoder's dtype is part of the key too.
   `TORCH_CACHING_PRECOMPILE=1`, a separate cache, is not supported with the compiled encoder.
 - `captured_geometries` lists the geometry-table indices to capture; the default is the server's
   default geometry. A group at another admitted geometry runs the same function eagerly.
@@ -172,7 +203,9 @@ an endpoint window or a forced end of utterance, and a transcript closes when it
 
 ## Limits
 
-- float32 only; other precisions are refused.
+- float32, except for the encoder with `experimental_encoder_compute_dtype`. Other values of that option,
+  another `--dtype` and another `precision` in the converted configuration are refused. TF32 is off at
+  either encoder dtype.
 - With `compiled-graphed`, the configuration accepts up to 388 rows at `(70, 7, 7)` and 340 at
   `(70, 13, 13)`, the widest geometry, and refuses more. The limit comes from the two-row example the
   frame is compiled on: Inductor picks 32-bit indexing when the example fits, and then guards
@@ -185,7 +218,7 @@ an endpoint window or a forced end of utterance, and a transcript closes when it
 - Core's `POST /v1/audio/transcriptions` is refused. Whole files go through the frontend's file route,
   as buffered streams.
 - Latency and capacity are measured on one A40 at the default geometry only
-  ([evidence](evidence.md#latency-and-capacity-on-an-a40)).
+  ([float32](evidence.md#latency-and-capacity-on-an-a40), [float16 encoder](evidence.md#the-float16-encoder-on-an-a40)).
 
 [docs/evidence.md](evidence.md) states what has been checked and on which code.
 

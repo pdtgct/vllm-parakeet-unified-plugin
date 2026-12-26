@@ -1,8 +1,9 @@
 # Evidence
 
-Five records were measured on this package: the [installed package on an A40](#the-installed-package-on-an-a40),
+Seven records were measured on this package: the [installed package on an A40](#the-installed-package-on-an-a40),
 the [graph memory and start checks](#graph-memory-and-row-limits-on-an-a40), the
 [latency and capacity measurement](#latency-and-capacity-on-an-a40), the
+[float16 encoder](#the-float16-encoder-on-an-a40), [whole files](#whole-files-on-an-a40), the
 [quick start](#the-quick-start-on-an-a40) and the [session conformance check](#session-conformance-on-cpu). Every other record was measured before
 this package was split from the
 [Nemotron streaming plugin](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin), where the
@@ -27,6 +28,8 @@ The check IDs are defined in the
 | [The installed package](#the-installed-package-on-an-a40): the GPU tests, registration and served routes | A40 | this repository, `ad18cf7`; v0.1.0rc1 has the same package code except for the Nemotron pin |
 | [Graph memory and row limits](#graph-memory-and-row-limits-on-an-a40): OR-9e, OR-9f | A40 | this repository, `a162f51` and `2cabde8` |
 | [Latency and capacity](#latency-and-capacity-on-an-a40) | A40 | this repository, `2cabde8` |
+| [The float16 encoder](#the-float16-encoder-on-an-a40): OR-17, accuracy, latency and capacity | A40 | this repository, `f08190d` |
+| [Whole files](#whole-files-on-an-a40): speed and accuracy | A40 | this repository, `34f558e` (v0.1.0rc2) |
 | [The quick start](#the-quick-start-on-an-a40): its commands as written | A40 | this repository, `75fb00b`; v0.1.0rc2 has the same package code |
 
 The speech clips are utterances of [LibriSpeech](https://www.openslr.org/12) test-clean (CC BY 4.0). The references come from NeMo
@@ -208,6 +211,67 @@ Nemotron plugin at `a847dc1`. The limits and the search were fixed before the ru
 This is one GPU, one geometry and short read speech. It does not show how long a server sustains the load, or how
 the Riva endpoints perform. The run logs are not public.
 
+## The float16 encoder on an A40
+
+One run on 2026-12-26 (UTC) at `f08190d`, on one A40, with the core build, Nemotron plugin, client, utterances and limits of
+[the float32 measurement](#latency-and-capacity-on-an-a40). The accuracy limits and the order were fixed before the run.
+The server's command adds `--hf-overrides '{"experimental_encoder_compute_dtype": "float16"}'`.
+
+- **Every captured size (OR-17):** at each of the 19 sizes from 1 to 128 rows, that many streams of speech, silence, clipped
+  audio and noise ran on one engine. No value that the step checks was non-finite, each replayed step equalled the direct call
+  bit for bit, and the token IDs equalled a float32 reference in all 1,052 speech streams.
+- **Accuracy:** against the float32 transcripts of 768 utterances, 766 were identical and two differed only in one punctuation mark. The
+  word error rate was 1.80% for both. The paired difference was 0.00 points (95% interval 0.00 to 0.00).
+- **Repeatability:** each utterance had the same transcript in every float16 pass that contained it, across seven passes
+  on two servers.
+
+A float32 server at the same commit ran first on the same GPU, as the comparison.
+
+| Encoder | Streams | Server | Streams counted | Final latency p50, ms | p95 | p99 | Within the limits |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| float32 | 40 | comparison | 331 | 283 | 422 | 510 | yes |
+| float16 | 1 | first | 12 | 50 | 51 | 52 | not judged |
+| float16 | 40 | second | 329 | 91 | 119 | 127 | yes |
+| float16 | 64 | first | 536 | 109 | 145 | 162 | yes |
+| float16 | 96 | first | 811 | 149 | 206 | 249 | yes |
+| float16 | 112 | first | 948 | 160 | 262 | 294 | yes |
+| float16 | 120 | first | 1,019 | 169 | 269 | 298 | yes |
+| float16 | 120 | second | 1,020 | 175 | 279 | 305 | yes |
+
+- **Capacity:** at least 120 streams. The search ended at 120, its highest count, so the limit was not found.
+- **Step time:** a line through the median logged step times gives about 31 + 2.2 × size ms (sizes 1 to 56), against
+  39 + 7.5 × size ms on the float32 server (sizes 1 to 24). Larger steps were too few to fit.
+- **Memory:** the loaded model takes 1.17 GiB instead of 2.3, and the serving graphs keep 4.0 GiB instead of 5.7.
+
+This is one GPU, one geometry and short read speech in English. Each count ran once per server, for about two minutes at
+the highest counts, so it does not show how long a server sustains the load. Noisy, accented and long speech have not been compared. The
+run logs are not public.
+
+## Whole files on an A40
+
+One run on 2026-12-26 (UTC) of v0.1.0rc2 with `vllm-riva-frontend` v0.5.0rc2 at float32, on one A40. A whole file runs as a
+stream without pacing, at the server's geometry `(70, 7, 7)`: the transcript is the streaming one, not that of the model's
+offline mode. The client,
+[asr-framework-benchmarking](https://github.com/pdtgct/asr-framework-benchmarking), kept a fixed number of requests in flight on
+the same host. The frontend's `max_concurrent_files` was 64, `max_file_owners` 66 and `load_shed_max_sessions` 256; with the defaults it
+runs four files at once and refuses this load. RTFx is the audio's duration divided by the elapsed time, over all requests of a
+trial, and the table gives the mean over the trials.
+
+| Audio | Files at once | Trials | RTFx | Time per file p50, s | p95 |
+| --- | --- | --- | --- | --- | --- |
+| One 54.4 s clip, repeated | 1 | 3 | 11.5 | 4.7 | 4.7 |
+| The same | 4 | 3 | 32.0 | 6.8 | 6.8 |
+| The same | 32 | 3 | 62.7 | 27.6 | 28.0 |
+| The same | 64 | 2 | 69.2 | 50.1 | 50.8 |
+| 300 s files | 8 | 2 | 43.3 | 55.4 | 55.8 |
+| LibriSpeech test-clean, 2,620 files | 32 | 1 | 56.4 | 3.3 | 8.5 |
+
+- These figures are for `Recognize`. The frontend's HTTP file route, `/plugins/riva/v1/audio/transcriptions`, gave 0.99 of this
+  RTFx on the clip at 32 files, the same RTFx within 0.4% on test-clean, and the same word error rate.
+- **Accuracy:** 1.78% word error rate on test-clean with `whisper-normalizer` 0.1.12. NeMo's offline mode gives 1.62% on the same
+  files.
+- No request failed.
+
 ## The quick start on an A40
 
 One run on 2026-12-26 (UTC) of the [quick start](quickstart.md)'s commands at `75fb00b`, cut from the page by a script and
@@ -240,7 +304,9 @@ the check.
 ## Not measured
 
 - Latency and capacity at other geometries, over the Riva endpoints, with long streams, and over hours.
-- The Riva endpoints other than `StreamingRecognize`, among them the file route, with this model on a GPU.
-- The Riva endpoints with several clients at once.
-- Precisions other than float32, GPUs other than the A40, and more than 64 rows in a step on
+- The Riva endpoints other than `StreamingRecognize` and the two for whole files, with this model on a GPU.
+- Streaming over the Riva endpoints with several clients at once.
+- The float16 encoder with noisy, accented or long speech, at other geometries, on a second GPU, for whole files, and above 120
+  streams.
+- GPUs other than the A40, and more than 64 rows in a float32 step on
   a GPU.

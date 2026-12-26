@@ -54,6 +54,7 @@ marks it special, so core's detokenizer drops it.
 | OR-9d | Replay against eager execution on scratch pools | GPU | integers identical; floats bit-identical for `eager-graphed`, within 1e-4 for `compiled-graphed` |
 | OR-9e | Graph memory where core estimates it | GPU | margin charged; what the profiling capture kept after its release plus the serving capture is within the profiling total, and with the step peaks within core's budget |
 | OR-9f | A start at more rows than an earlier server on the same compile cache | CPU at 4 then 128 rows; GPU the same, with the engine | both start; the compiled encoder equals the uncompiled one within 1e-4 on the CPU; on the GPU, identical tokens for each stream with a reference |
+| OR-17 | The float16 encoder at every captured size of a 128-row engine. At size `n`, `n` streams start together and make 14 calls each; from size 8 up one row each is silent, clipped and full-scale noise. Below size 4 the size is repeated with other speech until four speech streams have run | GPU; on a CPU with a small model and a stand-in graph driver | at every step the replayed size is `n`, every row's status is 0, every staged value is finite, and the replay equals the direct call of the same functions bit for bit in every staged field, output and page. Token IDs against the float32 batched call on a CPU: at most 5% of all speech streams differ, and at most a quarter of those of any one size |
 
 ## Installed engine
 

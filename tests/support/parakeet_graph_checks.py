@@ -344,6 +344,95 @@ def _run(sg: Any, pools: dict[str, Any], ring: Any, rows: list[Any], device: Any
     _sync(device)
 
 
+class OwnPoolDriver:
+    """Records each cell in the test's own graph pool."""
+
+    def __init__(self) -> None:
+        import torch
+
+        self.pool = torch.cuda.graph_pool_handle()
+
+    def capture(self, fn: Any, *, stream: Any, graph_pool: Any, vllm_config: Any):
+        import torch
+
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, pool=self.pool, stream=stream):
+            fn()
+        return graph
+
+    def replay(self, graph: Any) -> None:
+        graph.replay()
+
+    def release(self, graph: Any) -> None:
+        del graph
+
+
+def own_pool_driver(device: Any) -> Any:
+    from vllm_parakeet_unified import graphs
+
+    return OwnPoolDriver() if device.type == "cuda" else graphs.StandInGraphDriver()
+
+
+def scratch_graphs(
+    model: Any, arm: str | None, captured: tuple[int, ...], driver: Any, frames: bool
+) -> Any:
+    """A second ``ParakeetGraphs`` of the served model, with its own buffers;
+    with ``frames``, over the serving frames, already compiled and sealed."""
+    from vllm_parakeet_unified import graphs
+
+    g = model._graphs
+    sg = graphs.ParakeetGraphs(
+        model.core,
+        dims=g.dims,
+        geometries=g.geometries,
+        layer=None,
+        vllm_config=None,
+        carrier_token_id=g.carrier_token_id,
+        arm=arm,
+        captured=captured,
+        sizes=g.sizes if arm is not None else None,
+        driver=driver,
+        backend=g._backend,
+    )
+    # nothing compiles here: the serving frames are the ones used
+    sg.compile_encoders = lambda _device: None
+    sg.allocate(g.buf.device, 2)
+    if frames:
+        for index in captured:
+            sg._cores[index] = g._cores[index]
+    return sg
+
+
+def record_cells(sg: Any, geometry: int, pools: Any, warm: Any, stream: Any) -> None:
+    """Record ``geometry``'s group cell and the commit cell at every capture
+    size over ``pools``, after three calls each over the pools ``warm``."""
+    from vllm_parakeet_unified import graphs
+
+    device = sg.buf.device
+    sg.buf.idle(sg.carrier_token_id)
+    sg.buf.fill_outputs()
+    layout = graphs._views_layout(pools)
+    for n in reversed(sg.sizes):
+        for key, fn_c, fn_x in (
+            (
+                (geometry, n),
+                sg._group_fn(geometry, n, warm),
+                sg._group_fn(geometry, n, pools),
+            ),
+            (("commit", n), sg._commit_fn(n, warm), sg._commit_fn(n, pools)),
+        ):
+            for _ in range(3):
+                fn_c()
+            _sync(device)
+            graph = sg.driver.capture(
+                fn_x, stream=stream, graph_pool=None, vllm_config=None
+            )
+            sg._cells[key] = graphs.Cell(key, graph, layout)
+    _sync(device)
+    sg._serving_layout = layout
+    sg._cells_capture = graphs.SERVING_CAPTURE
+
+
 def replay_check(
     model: Any, atol: float | None = None, speech: Any = None
 ) -> dict[str, Any]:
@@ -388,53 +477,6 @@ def _replay_check(model: Any, atol: float | None, speech: Any) -> dict[str, Any]
     pad_rows = next((k for k in range(1, biggest) if k not in g.sizes), None)
     observed["pad_rows"] = pad_rows
 
-    def scratch(
-        arm: str | None, captured: tuple[int, ...], driver: Any, frames: bool
-    ) -> Any:
-        sg = graphs.ParakeetGraphs(
-            model.core,
-            dims=dims,
-            geometries=g.geometries,
-            layer=None,
-            vllm_config=None,
-            carrier_token_id=g.carrier_token_id,
-            arm=arm,
-            captured=captured,
-            sizes=g.sizes if arm is not None else None,
-            driver=driver,
-            backend=g._backend,
-        )
-        # the serving frames, already compiled and sealed, are the ones used
-        sg.compile_encoders = lambda _device: None
-        sg.allocate(device, 2)
-        if frames:
-            for index in captured:
-                sg._cores[index] = g._cores[index]
-        return sg
-
-    class OwnPoolDriver:
-        """Records each cell in the test's own graph pool."""
-
-        def __init__(self) -> None:
-            self.pool = torch.cuda.graph_pool_handle()
-
-        def capture(self, fn: Any, *, stream: Any, graph_pool: Any, vllm_config: Any):
-            graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph, pool=self.pool, stream=stream):
-                fn()
-            return graph
-
-        def replay(self, graph: Any) -> None:
-            graph.replay()
-
-        def release(self, graph: Any) -> None:
-            del graph
-
-    def own_pool_driver() -> Any:
-        if device.type == "cuda":
-            return OwnPoolDriver()
-        return graphs.StandInGraphDriver()
-
     eager = replayed = None
     try:
         blocks = dims.rows + 2
@@ -446,43 +488,16 @@ def _replay_check(model: Any, atol: float | None, speech: Any) -> dict[str, Any]
         # sizes through the stand-in driver (a "replay" calls the recorded
         # function); the replay side runs the serving frames. OR-9a compares
         # padded against unpadded calls.
-        eager = scratch(
-            graphs.ARM_EAGER, (default,), graphs.StandInGraphDriver(), frames=False
-        )
-        replayed = scratch(g.arm, (default,), own_pool_driver(), frames=True)
+        driver = graphs.StandInGraphDriver()
+        eager = scratch_graphs(model, graphs.ARM_EAGER, (default,), driver, False)
+        driver = own_pool_driver(device)
+        replayed = scratch_graphs(model, g.arm, (default,), driver, True)
         # cells: warm up on a third set, record over sets A and B
         for pools in (pools_a, pools_b, pools_c):
             graphs.warm_scatters(pools)
         stream = torch.cuda.Stream(device) if device.type == "cuda" else None
         for sg, pools in ((eager, pools_a), (replayed, pools_b)):
-            sg.buf.idle(sg.carrier_token_id)
-            sg.buf.fill_outputs()
-            layout = graphs._views_layout(pools)
-            for n in reversed(g.sizes):
-                for key, make in (
-                    ((default, n), sg._group_fn),
-                    (("commit", n), None),
-                ):
-                    if make is None:
-                        fn_c, fn_x = (
-                            sg._commit_fn(n, pools_c),
-                            sg._commit_fn(n, pools),
-                        )
-                    else:
-                        fn_c, fn_x = (
-                            make(default, n, pools_c),
-                            make(default, n, pools),
-                        )
-                    for _ in range(3):
-                        fn_c()
-                    _sync(device)
-                    graph = sg.driver.capture(
-                        fn_x, stream=stream, graph_pool=None, vllm_config=None
-                    )
-                    sg._cells[key] = graphs.Cell(key, graph, layout)
-            _sync(device)
-            sg._serving_layout = layout
-            sg._cells_capture = graphs.SERVING_CAPTURE
+            record_cells(sg, default, pools, pools_c, stream)
         # the sequence
         d, u = default, uncaptured
         k = pad_rows or 1

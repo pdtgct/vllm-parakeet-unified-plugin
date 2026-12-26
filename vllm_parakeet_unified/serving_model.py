@@ -56,6 +56,7 @@ from vllm_parakeet_unified.serving_config import (
     ENVELOPE_HEADER_VALUES,
     GEOMETRY_TABLE,
     OUTPUT_BOUND,
+    encoder_dtype_name,
 )
 from vllm_parakeet_unified.streaming_config import (
     runner_errors,
@@ -194,6 +195,8 @@ class ParakeetUnifiedForRNNT(nn.Module, SupportsTranscription, SupportsPersisten
             torch.zeros(numerics.n_mels, numerics.n_fft // 2 + 1),
             torch.zeros(numerics.win_length),
         )
+        # The parameters hold the encoder's dtype; loading copies into them.
+        self.core.encoder.to(getattr(torch, encoder_dtype_name(hf_config)))
         self._state_spec = build_state_layout(numerics)
         self._persistent_state_layer = NemotronStateLayer(
             self._state_spec,

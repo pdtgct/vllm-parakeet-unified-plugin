@@ -59,6 +59,12 @@ _CONTROL_OFFSETS = {
 }
 NUM_CONTROLS = 6
 
+#: ``--hf-overrides`` keys, named as in the Nemotron streaming plugin. The
+#: first selects the dtype of the encoder's weights and compute. The second is
+#: refused: this model stores no encoder state.
+ENCODER_COMPUTE_DTYPE = "experimental_encoder_compute_dtype"
+ENCODER_STATE_DTYPE = "experimental_encoder_state_dtype"
+
 
 class ParakeetUnifiedServingConfig(PretrainedConfig):
     """``hidden_size`` is the carrier row width, not the encoder width
@@ -207,6 +213,32 @@ def row_errors(config: ParakeetUnifiedServingConfig, max_num_seqs: int) -> list[
     return errors
 
 
+def encoder_dtype_name(config: Any) -> str:
+    """The dtype of the encoder's weights and compute, ``"float32"`` unless
+    :data:`ENCODER_COMPUTE_DTYPE` is set. Features, decoder, joint and state
+    pages are float32 at either value."""
+    value = getattr(config, ENCODER_COMPUTE_DTYPE, None)
+    return "float32" if value is None else value
+
+
+def encoder_dtype_errors(config: Any) -> list[str]:
+    """Why the encoder dtype overrides cannot be served, or ``[]``."""
+    errors = []
+    compute = encoder_dtype_name(config)
+    if compute not in ("float16", "float32"):
+        errors.append(
+            f"{ENCODER_COMPUTE_DTYPE} {compute!r} is not supported for this model: "
+            f'set {ENCODER_COMPUTE_DTYPE} to "float16" or "float32" in --hf-overrides'
+        )
+    state = getattr(config, ENCODER_STATE_DTYPE, None)
+    if state not in (None, "float32"):
+        errors.append(
+            f"{ENCODER_STATE_DTYPE} {state!r} is not supported for this model, which "
+            f"stores no encoder state: remove {ENCODER_STATE_DTYPE} from --hf-overrides"
+        )
+    return errors
+
+
 def serving_errors(
     config: ParakeetUnifiedServingConfig, *, enforce_eager: bool = False
 ) -> list[str]:
@@ -218,6 +250,7 @@ def serving_errors(
         errors.append(f"default_geometry {config.default_geometry} is not admitted")
     if config.precision != "float32":
         errors.append(f"precision {config.precision!r} is not supported")
+    errors.extend(encoder_dtype_errors(config))
     if config.hidden_size != CARRIER_WIDTH:
         errors.append(f"hidden_size {config.hidden_size} is not {CARRIER_WIDTH}")
     if dict(config.prompt_dictionary) != {"en-US": 0}:

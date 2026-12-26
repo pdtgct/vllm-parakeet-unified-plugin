@@ -67,6 +67,8 @@ from vllm_parakeet_unified.compiled_encoder import (
     CompiledEncoder,
     GeometryCore,
     disable_tf32,
+    dtype_name,
+    forbid_fp16_reductions,
 )
 from vllm_parakeet_unified.serving_config import (
     ENVELOPE_HEADER_VALUES,
@@ -681,7 +683,8 @@ class ParakeetGraphs:
 
     def allocate(self, device: torch.device, hosts: int) -> None:
         """Allocate the buffers, once. The compiled arm compiles its frames
-        here, inside core's memory profile, and TF32 is off in a graphed arm."""
+        here, inside core's memory profile. The matrix-product settings are
+        made first, in every arm."""
         if self.buf is not None:
             return
         stamps = tuple(g.as_context() for g in self.geometries)
@@ -695,13 +698,26 @@ class ParakeetGraphs:
         for index in range(len(self.geometries)):
             self._cores[index] = self.core
         # Every arm, ``--enforce-eager`` included, runs the numerics the
-        # default does: full fp32, whatever the environment says.
+        # default does: no TF32, whatever the environment says, and no
+        # float16 reductions in a float16 encoder.
         disable_tf32()
+        forbid_fp16_reductions(self.core.encoder.dtype)
         if self.arm == ARM_COMPILED:
             self.compile_encoders(device)
 
-    def sizes_report(self) -> dict[str, int]:
-        """The sizes the configuration implies, in elements and bytes."""
+    def numerics_report(self) -> dict[str, Any]:
+        """The encoder's dtype, and whether PyTorch lets cuBLAS reduce
+        float16 sums at float16 (:func:`forbid_fp16_reductions`)."""
+        return {
+            "encoder_dtype": dtype_name(self.core.encoder.dtype),
+            "fp16_reductions": bool(
+                torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction
+            ),
+        }
+
+    def sizes_report(self) -> dict[str, Any]:
+        """The sizes the configuration implies, in elements and bytes, and
+        :meth:`numerics_report`."""
         assert self.buf is not None
         d = self.dims
         return {
@@ -716,6 +732,7 @@ class ParakeetGraphs:
             "pinned_buffers": len(self.buf.hosts),
             "pinned_bytes": self.buf.pinned_bytes(),
             "device_bytes": self.buf.device_bytes(),
+            **self.numerics_report(),
         }
 
     def compile_encoders(self, device: torch.device) -> None:
@@ -1068,10 +1085,11 @@ class ParakeetGraphs:
                 self._serving_layout = _views_layout(pools)
                 self._serving_total = total
                 self._end_serving(total, requirement)
+            numerics = self.numerics_report()
             logger.info(
                 "Parakeet Unified graphs: %s captured %d cells (%s) over %d "
                 "captured geometries at %d capture sizes; retained %s%s, capture "
-                "time %.3f s",
+                "time %.3f s; encoder %s, fp16 reductions %s",
                 capture,
                 len(self._cells),
                 self.arm,
@@ -1080,6 +1098,8 @@ class ParakeetGraphs:
                 graph_memory.format_bytes(total),
                 "" if profile_only else self._held().describe(),
                 seconds,
+                numerics["encoder_dtype"],
+                "allowed" if numerics["fp16_reductions"] else "forbidden",
             )
         except Exception as error:
             message = self._failure_message(

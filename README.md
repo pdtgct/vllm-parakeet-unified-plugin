@@ -106,10 +106,18 @@ list. The Riva frontend's README gives the endpoints and the options that enable
 - `parakeet_execution_arm`, `captured_geometries` and `encoder_capture_sizes`, also in
   `--hf-overrides`, control the capture. The [design](docs/high-level-design.md#cuda-graphs) describes
   them.
+- `--hf-overrides '{"experimental_encoder_compute_dtype": "float16"}'` holds the encoder's weights at float16
+  and computes the encoder at float16. This option is **experimental** and newer than v0.1.0rc2: to use it, install
+  the plugin from commit `f08190d5ede820a133294640544b834ff03bc9fc` in place of the tag. It is off by default: the default is
+  `"float32"`. On one A40 it served at least 120 real-time streams within the limits where float32 served 40, with
+  the same word error rate ([evidence](docs/evidence.md#the-float16-encoder-on-an-a40)). It has been measured on
+  that one GPU, with short read speech at the default geometry. Keep `--dtype float32`: the features, the decoder
+  and the stream's state stay at float32. The [design](docs/high-level-design.md#encoder-precision) describes it.
 
 ## Limits
 
-- Serving is float32 only.
+- Serving is float32, except for the encoder with the experimental option above. `--dtype` accepts only
+  `float32`.
 - A server runs every stream at one geometry. It admits the 24 geometries with left context 70, chunk 1,
   2, 7 or 13, and right context 1, 2, 3, 4, 7 or 13. A right context of 0 is refused.
 - No endpointing: a stream produces one final transcript, when it ends.
@@ -120,7 +128,8 @@ list. The Riva frontend's README gives the endpoints and the options that enable
   as the H100, so set the option there. The [design](docs/high-level-design.md#limits) gives the cause.
 - Capacity is measured on one A40 only: with the command above, 40 real-time streams at the default
   geometry, with 95% of final transcripts within 560 ms of the final commit ([evidence](docs/evidence.md#latency-and-capacity-on-an-a40)).
-- The Riva endpoints have been checked with three short clips, one at a time, not under load.
+- Of the Riva endpoints, only the two that take whole files have been measured under load
+  ([evidence](docs/evidence.md#whole-files-on-an-a40)). Streaming over them was checked with three short clips, one at a time.
 
 ## Documentation
 
@@ -149,8 +158,10 @@ points. The suite runs on CPU. These tests skip unless their input exists:
 | Offline and buffered numerics against NeMo | `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_CLIPS`, `PARAKEET_UNIFIED_REF`, `PARAKEET_UNIFIED_BUFFERED` |
 | Single modules against NeMo's | NeMo in the environment |
 | `test_serving_gpu.py`, `test_graphs_gpu.py` | A CUDA device, `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_FRAMES` |
+| The float16 encoder at every captured size, in `test_graphs_gpu.py` | A CUDA device, `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_SIZE_REFERENCE` |
 
-`tests/conftest.py` gives each variable's format. The two `make_nemo_*.py` scripts in
+`tests/conftest.py` gives each variable's format. `make_size_reference.py` in `tests/parakeet_unified/`
+writes the size reference, on a CPU and without NeMo. The two `make_nemo_*.py` scripts in
 `tests/parakeet_unified/` write the references, in an environment with NeMo.
 
 ## History

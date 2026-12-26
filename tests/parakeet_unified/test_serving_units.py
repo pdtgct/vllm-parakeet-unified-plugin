@@ -435,6 +435,18 @@ def test_stream_driver_feeds_units_and_reads_reports(tmp_path):
         ({"blank_token_id": 1023}, "blank_token_id"),
         ({"hidden_size": 17927}, "hidden_size"),
         ({"precision": "float16"}, "precision"),
+        ({"experimental_encoder_compute_dtype": None}, None),
+        ({"experimental_encoder_compute_dtype": "float32"}, None),
+        ({"experimental_encoder_compute_dtype": "float16"}, None),
+        *[
+            ({name: value}, f"{name} {value!r} is not supported for this model")
+            for name, values in {
+                "experimental_encoder_compute_dtype": ["bfloat16", "", 16, ["float16"]],
+                "experimental_encoder_state_dtype": ["float16", "bfloat16", False],
+            }.items()
+            for value in values
+        ],
+        ({"experimental_encoder_state_dtype": "float32"}, None),
         ({"default_geometry": [70, 7, 0]}, "default_geometry"),
     ],
 )
@@ -459,6 +471,24 @@ def test_serving_errors_refuse_overrides_that_break_the_serving_schema(override,
         assert errors == []
     else:
         assert any(e.startswith(field) for e in errors), errors
+
+
+def test_the_encoder_dtype_refusals_name_the_remedy():
+    from types import SimpleNamespace
+
+    from vllm_parakeet_unified.serving_config import encoder_dtype_errors
+
+    compute, state = (
+        f"experimental_encoder_{name}_dtype" for name in ("compute", "state")
+    )
+    assert encoder_dtype_errors(SimpleNamespace(**{compute: "x"})) == [
+        f"{compute} 'x' is not supported for this model: "
+        f'set {compute} to "float16" or "float32" in --hf-overrides'
+    ]
+    assert encoder_dtype_errors(SimpleNamespace(**{state: "float16"})) == [
+        f"{state} 'float16' is not supported for this model, which stores no "
+        f"encoder state: remove {state} from --hf-overrides"
+    ]
 
 
 def test_serving_errors_refuse_another_fft_size():
