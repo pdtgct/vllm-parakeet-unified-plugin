@@ -142,6 +142,10 @@ workspace rows.
 
 - `parakeet_execution_arm` selects the encoder: `compiled-graphed` (the default) compiles it with
   `torch.compile` before capture, and `eager-graphed` captures it uncompiled, for diagnosis.
+  Each compiled geometry has one frame for a single row and one for 2 to `--max-num-seqs` rows.
+  PyTorch keeps compiled code on disk between servers, and reusing an entry also applies the row
+  range it was compiled for. The row limit is therefore part of the cache key, so a server never
+  reuses an entry of a server with another limit.
 - `captured_geometries` lists the geometry-table indices to capture; the default is the server's
   default geometry. A group at another admitted geometry runs the same function eagerly.
 - `encoder_capture_sizes` sets the capture sizes, with the values the Nemotron plugin accepts.
@@ -168,6 +172,11 @@ an endpoint window or a forced end of utterance, and a transcript closes when it
 ## Limits
 
 - float32 only; other precisions are refused.
+- `compiled-graphed` starts at up to 388 rows at `(70, 7, 7)` and 340 at `(70, 13, 13)`, the widest
+  geometry. Inductor's generated CUDA code indexes a tensor of up to 2^31 - 1 elements with 32-bit
+  integers. The first subsampling layer's output has 5,521,408 elements per row at `(70, 7, 7)` and
+  6,307,840 at `(70, 13, 13)`. The server refuses a higher `--max-num-seqs`.
+  These limits are calculated from the generated code, not measured on a GPU.
 - The published English checkpoint only.
 - No endpointing. One final transcript per stream.
 - No client-selected geometry, and no `R = 0`.

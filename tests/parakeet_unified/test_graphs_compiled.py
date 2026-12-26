@@ -2,9 +2,13 @@
 """The compiled arm's encoder frames on the CPU: one single-row frame and one
 row-dynamic frame per captured geometry, no compilation after the seal, and
 outputs equal to the eager arm's. Dynamo compiles with its ``eager`` backend
-here (the frames, no Inductor); Inductor runs only on the GPU."""
+here (the frames, no Inductor), except in the test of Inductor's cache on
+disk, which compiles for the CPU."""
 
 from __future__ import annotations
+
+import os
+import shutil
 
 import pytest
 
@@ -13,6 +17,7 @@ pytest.importorskip("vllm")
 
 from parakeet_unified.test_buffered_units import _model  # noqa: E402
 from support import parakeet_graph_rig as R  # noqa: E402
+from vllm_nemotron_asr_streaming import capture_sizes  # noqa: E402
 
 from vllm_parakeet_unified import buffered as B  # noqa: E402
 from vllm_parakeet_unified import (  # noqa: E402
@@ -37,6 +42,15 @@ def fresh_dynamo():
     torch._dynamo.reset()
     yield
     torch._dynamo.reset()
+
+
+@pytest.fixture
+def no_nnpack():
+    """NNPACK, a convolution library for CPUs, takes batches of 16 rows or
+    more. The two-row example would bind a frame to fewer than 16 rows."""
+    was = torch.backends.nnpack.set_flags(False)
+    yield
+    torch.backends.nnpack.set_flags(*was)
 
 
 @pytest.fixture(scope="module")
@@ -123,6 +137,59 @@ def test_the_compiled_arm_equals_the_eager_arm(model):
     out = rig.step(_rows(NARROW, 2, first=False, seed=9))
     R.assert_outputs_equal(out)
     rig.assert_pages_equal()
+
+
+@pytest.mark.parametrize("rows", [8, 64, 128, 256])
+def test_a_server_of_many_rows_compiles_and_serves(model, no_nnpack, rows):
+    """The default capture sizes at row limits up to 256, vLLM's default on
+    most GPUs: every cell runs a compiled frame, a full step included."""
+    rig = R.Rig(
+        model,
+        rows=rows,
+        sizes=capture_sizes.encoder_capture_sizes(rows, "vllm"),
+        captured=(NARROW,),
+        arm=graphs.ARM_COMPILED,
+        backend="eager",
+    )
+    (encoder,) = rig.graphs._encoders.values()
+    encoder.verify()
+    rig.install_cells()
+    for step, n in enumerate((rows, 5)):
+        out = rig.step(_rows(NARROW, n, first=step == 0, seed=n))
+        R.assert_outputs_equal(out, atol=1e-5)
+    rig.assert_pages_equal(atol=1e-5)
+
+
+@pytest.mark.skipif(
+    shutil.which(os.environ.get("CXX", "g++")) is None, reason="needs a C++ compiler"
+)
+def test_a_server_starts_beside_the_cache_of_one_with_fewer_rows(
+    model, no_nnpack, tmp_path, monkeypatch
+):
+    """Inductor's cache on disk outlives a server. An entry of a lower row
+    limit must not narrow the frame of a higher one, and the frame then
+    equals the uncompiled encoder on both sides of the lower limit."""
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "inductor"))
+    window, context = G[NARROW].window_samples, G[NARROW].as_context()
+
+    def features(rows: int):
+        gen = torch.Generator().manual_seed(rows)
+        wave = torch.randn(rows, window, generator=gen) * 0.1
+        return model.featurizer(wave, torch.full((rows,), window))
+
+    for limit in (4, 128):
+        torch._dynamo.reset()
+        encoder = C.CompiledEncoder(model.encoder, context, limit)
+        encoder.warm(features)
+        encoder.verify()
+        encoder.seal()
+        for rows in (2, 4, 5, 128)[: 2 if limit == 4 else 4]:
+            inputs = features(rows)
+            with torch.no_grad():
+                got, lengths = encoder(*inputs)
+                want, want_lengths = model.encoder(*inputs, context)
+            torch.testing.assert_close(got, want, rtol=0, atol=1e-4)
+            assert torch.equal(lengths, want_lengths)
 
 
 def test_many_geometries_keep_the_seal_and_the_raised_limit(model):
