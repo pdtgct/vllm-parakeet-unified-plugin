@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Parakeet Unified served on the CPU engine harness (step 3a).
+"""Parakeet Unified served on the CPU engine harness.
 
 A small random model in a converted directory, through core's runner calls as
-the harness drives them: each stream's labels and frames per call against
-step 2's ``buffered_call`` (OR-11's harness half on the small model), streams
-interleaved and at two geometries in one step (OR-8), the failure classes
-(OR-12), the forced maximum emission (OR-7c+) and the profile step's shape
-(OR-16)."""
+the harness drives them: each stream's labels and frames per call against the
+single-stream ``buffered_call`` (OR-11's harness half on the small model),
+streams interleaved and at two geometries in one step (OR-8), the failure
+classes (OR-12), the forced maximum emission (OR-7c) and the profile step's
+shape (OR-16)."""
 
 from __future__ import annotations
 
@@ -21,8 +21,8 @@ pytest.importorskip("vllm")
 from support import model_harness as h  # noqa: E402
 from support import parakeet_harness as ph  # noqa: E402
 
-from vllm_nemotron_asr_streaming.parakeet_unified import buffered as B  # noqa: E402
-from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (  # noqa: E402
+from vllm_parakeet_unified import buffered as B  # noqa: E402
+from vllm_parakeet_unified.serving_config import (  # noqa: E402
     GEOMETRY_TABLE,
 )
 
@@ -73,7 +73,7 @@ def _calls(audio: np.ndarray, geometry: B.Geometry) -> list[tuple[np.ndarray, bo
 
 
 def _reference(env, audio: np.ndarray, geometry: B.Geometry):
-    """Step 2's buffered call, per call: labels and per-label frames."""
+    """The single-stream buffered call, per call: labels and per-label frames."""
     layout = B.build_state_layout(env.model.core.cfg)
     page = torch.zeros(layout.page_size_bytes, dtype=torch.uint8)
     B.initialize_page(page, layout)
@@ -191,7 +191,7 @@ def test_confidence_only_for_the_opted_in_row(env):
 
 def test_the_opted_in_confidences_are_the_decoders(env):
     """The first call's confidences equal the batched call's own."""
-    from vllm_nemotron_asr_streaming.parakeet_unified import batched
+    from vllm_parakeet_unified import batched
 
     geometry = B.Geometry(*GEOMETRY_TABLE[DEFAULT])
     audio = _audio(1.2, 6)[: geometry.first_call_samples]
@@ -331,7 +331,7 @@ def _start_two(env):
 
 
 def _device_failed(env, statuses, failed, labels, reference, bit):
-    from vllm_nemotron_asr_streaming.parakeet_unified.batched import FLAG_FAILED
+    from vllm_parakeet_unified.batched import FLAG_FAILED
 
     assert failed == {"bad"}, (statuses, failed)
     assert statuses["bad"] & bit, statuses
@@ -434,7 +434,7 @@ def test_non_finite_decoder_state_fails_on_the_device(tmp_path):
 def test_an_overflow_reports_its_count_above_the_bound(tmp_path, monkeypatch):
     """The raw sampler output: the over-bound row keeps its count, above
     the bound, with its failure flag; its labels and values are zero."""
-    from vllm_nemotron_asr_streaming.parakeet_unified import batched
+    from vllm_parakeet_unified import batched
 
     env = _env(tmp_path)
     reference = _healthy_reference(lambda: _env(tmp_path / "ref"))
@@ -461,7 +461,7 @@ def test_an_overflow_reports_its_count_above_the_bound(tmp_path, monkeypatch):
 def test_an_exception_in_the_second_group_leaves_every_page_unchanged(
     tmp_path, monkeypatch
 ):
-    from vllm_nemotron_asr_streaming.parakeet_unified import batched
+    from vllm_parakeet_unified import batched
 
     env = _env(tmp_path)
     wide = B.Geometry(*GEOMETRY_TABLE[WIDEST])
@@ -553,7 +553,7 @@ def test_step_recorder_records_geometries_rows_and_settings(env, monkeypatch):
     shape and the TF32 settings (peaks are 0 off CUDA)."""
     from support import parakeet_steps
 
-    from vllm_nemotron_asr_streaming.parakeet_unified import batched
+    from vllm_parakeet_unified import batched
 
     # the recorder replaces batched.stage; restore it after the test
     monkeypatch.setattr(batched, "stage", batched.stage)

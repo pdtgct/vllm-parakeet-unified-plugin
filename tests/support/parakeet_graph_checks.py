@@ -246,7 +246,7 @@ def _ring_slot(rows: int, bound: int, values: int, device: Any, index: int) -> A
 def _pools(cfg: Any, blocks: int, device: Any) -> dict[str, Any]:
     import torch
 
-    from vllm_nemotron_asr_streaming.parakeet_unified import buffered as B
+    from vllm_parakeet_unified import buffered as B
 
     layout = B.build_state_layout(cfg)
     pages = torch.zeros(blocks, layout.page_size_bytes, dtype=torch.uint8)
@@ -359,19 +359,19 @@ def replay_check(
 def _replay_check(model: Any, atol: float | None, speech: Any) -> dict[str, Any]:
     """OR-9d. See the module docstring. Returns ``{"ok", "problems",
     "observed", "max_float_diff"}``; every scratch cell and buffer is released
-    before it returns. ``atol`` replaces the design's float tolerance (0, bit
+    before it returns. ``atol`` replaces OR-9d's float tolerance (0, bit
     for bit, for ``eager-graphed``; :data:`COMPILED_ATOL` for
     ``compiled-graphed``). Both sides run cells at the same padded sizes; the
     eager side runs the uncompiled encoder (the ``eager-graphed`` arm's
     functions) through the stand-in driver, the replay side the serving frames
     (the compiled ones under ``compiled-graphed``) through recorded graphs."""
     import torch
-
     from vllm_nemotron_asr_streaming.nemotron_asr.label_values import (
         CONFIDENCE_COLUMN,
         TOKEN_VALUE_NAMES,
     )
-    from vllm_nemotron_asr_streaming.parakeet_unified import graphs
+
+    from vllm_parakeet_unified import graphs
 
     g = model._graphs
     if not g.graphed or g._cells_capture != graphs.SERVING_CAPTURE:

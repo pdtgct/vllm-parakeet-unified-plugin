@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The serving configuration of Parakeet Unified (``config.json``).
 
-Two configurations are kept apart. The numerical one is step 1's frozen
+Two configurations are kept apart. The numerical one is the frozen
 :class:`ParakeetUnifiedConfig`, rebuilt from the archive's ``model_config.yaml``
 that ``config.json`` stores verbatim under ``nemo_model_config``, so the same
 refusals run when a server starts. The serving one, here, carries what the
@@ -15,16 +15,16 @@ from typing import Any
 
 from transformers import PretrainedConfig
 
-from vllm_nemotron_asr_streaming.parakeet_unified.buffered import (
+from vllm_parakeet_unified.buffered import (
     SAMPLES_PER_FRAME,
     Geometry,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified.config import (
+from vllm_parakeet_unified.config import (
     ParakeetUnifiedConfig,
 )
+from vllm_parakeet_unified.identity import ARCHITECTURE
 
 MODEL_TYPE = "parakeet_unified"
-ARCHITECTURE = "ParakeetUnifiedForRNNT"
 
 #: The checkpoint's one trained left context, in encoder frames.
 LEFT_CONTEXT = 70
@@ -68,6 +68,12 @@ class ParakeetUnifiedServingConfig(PretrainedConfig):
 
     model_type = MODEL_TYPE
 
+    #: The Nemotron plugin's graph-selection predicate reads this from the class
+    #: (REG-ENG-025): without ``--enforce-eager`` the step is always captured by
+    #: core's capture hook. An instance attribute, such as an ``--hf-overrides``
+    #: key, does not change it.
+    hook_captured_graph = True
+
     def __init__(
         self,
         *,
@@ -105,7 +111,7 @@ class ParakeetUnifiedServingConfig(PretrainedConfig):
         super().__init__(eos_token_id=blank + _CONTROL_OFFSETS["park"], **kwargs)
 
     def numerics(self) -> ParakeetUnifiedConfig:
-        """Step 1's numerical configuration, with its refusals."""
+        """The numerical configuration, with its refusals."""
         if self.nemo_model_config is None:
             raise ValueError("nemo_model_config is not set")
         return ParakeetUnifiedConfig.from_model_config(self.nemo_model_config)

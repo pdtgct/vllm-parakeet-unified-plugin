@@ -1,0 +1,183 @@
+# High-level design: Parakeet Unified plugin for vLLM
+
+## Problem
+
+[`nvidia/parakeet-unified-en-0.6b`](https://huggingface.co/nvidia/parakeet-unified-en-0.6b) is an
+English RNN-T model trained for offline and buffered streaming recognition. In buffered streaming
+the model keeps no encoder cache. It keeps a window of recent audio, recomputes the encoder over the
+window on every call, and decodes only the newest part from the decoder state of the previous call.
+A server therefore has to keep the audio window and the decoder state of every stream between engine
+steps. Released vLLM has no place for such state.
+
+This plugin serves the model on a vLLM core build that has one
+([RFC 1](https://github.com/vllm-project/vllm/issues/65543): persistent state as a state layer).
+
+## Terms
+
+- An **encoder frame** is 1,280 samples at 16 kHz (80 ms).
+- A **geometry** `(L, C, R)` is a stream's left context, chunk and right context, in encoder frames.
+- A **call** processes one unit of a stream's audio.
+- A **page** is the persistent state of one stream.
+- A **step** is one engine step. It holds one call for each of its rows, at most `--max-num-seqs`.
+
+## Packages
+
+| Part | Owner |
+| --- | --- |
+| Numerics: features, encoder, buffered call | this package |
+| Page contents, geometry table, CUDA graphs, configuration, conversion | this package |
+| RNN-T decoder, mel featurizer, state layer, output ring, page scatters, request screening, session lease and segments | the [Nemotron streaming plugin](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin), at the pinned commit |
+| Persistent state, input-driven streams, scheduling, graph-capture hook | the vLLM core build |
+| Riva gRPC, WebSocket and file endpoints | [`vllm-riva-frontend`](https://github.com/pdtgct/vllm-riva-frontend), optional |
+
+The Nemotron plugin's `docs/implementation-layout.md` lists the names this package imports, under
+"Modules other plugins import". Some are private names or inherited behaviour, which that plugin does
+not promise to keep. The commit pin protects them: a change of the pin has to pass this repository's
+suite.
+
+```mermaid
+flowchart TB
+  CLIENT["Client audio"] --> CORE_RT["Core /v1/realtime"]
+  CLIENT --> FE["vllm-riva-frontend"]
+  CORE_RT --> PACK["Packer: units at the server's geometry"]
+  FE --> SES["Session factory and lease"] --> PACK
+  PACK --> CORE["Core: input-driven stream, one row per unit"]
+  CORE --> MODEL["Model step: group calls, then one commit"]
+  MODEL --- PAGE[("Page: audio window, decoder state, counters, geometry")]
+```
+
+## Registration
+
+`register()` is the `vllm.general_plugins` entry point. It registers the architecture
+`ParakeetUnifiedForRNNT` with its configuration hook, the config format `parakeet_unified` and the
+tokenizer mode `parakeet_unified` with its renderer. It does not depend on the Nemotron plugin's
+`register()`: the result is the same with or without that call, in either order. It raises before it
+changes a registry when the core build lacks the state layer or the model-state hooks.
+
+The session-factory entry point, `create_session_factory`, returns `None` for any other
+architecture before it imports anything. The frontend calls every installed factory entry point, so
+this keeps an installed Parakeet plugin from affecting a server of another model.
+
+Core caches a model class's interface under a hash of the class's package. This package's classes
+subclass the Nemotron plugin's, so the package holds the pinned commit in `_nemotron_pin.py`, and a
+change of the pin changes the hash.
+
+## Conversion
+
+The server loads a directory, not the `.nemo` archive. `python -m vllm_parakeet_unified.convert`
+writes it: the tensors under their archive names, the archive's `model_config.yaml` inside
+`config.json`, and a Hugging Face tokenizer built from the archive's SentencePiece model. It accepts
+the published checkpoint only, by SHA-256, and names the field it refuses.
+
+## The buffered call
+
+The call follows NeMo's buffered RNN-T streaming at commit
+[`fa60262c18`](https://github.com/NVIDIA-NeMo/NeMo/tree/fa60262c18fc7a41f70626ddc7c88ab05da1c644)
+(`examples/asr/asr_chunked_inference/rnnt/speech_to_text_streaming_infer_rnnt.py`):
+
+1. Append the new samples to the window. Drop samples from the left so that at most
+   `(L + C + R) × 1280` remain.
+2. Compute log-mel features over the window and normalize each feature over the window's valid
+   frames.
+3. Run the encoder over the window. The attention context is `[L, C, R]`, and chunk positions count
+   from the window's first frame.
+4. Skip the left context's frames. Decode the next `C` frames or, on the final call, every remaining
+   valid frame.
+5. Store the window, the counters and the decoder state.
+
+The first call takes `C + R` frames of audio and each later call takes `C`. The final call takes what
+is left. A live stream that ends on a call boundary sends an empty final call, which decodes the
+right context the window still holds. A file is framed as NeMo's script frames it: the call that
+reaches the end of the file is the final one.
+
+The algorithmic latency is `(C + R) × 80 ms`: 1,120 ms at the default geometry.
+
+### Geometries
+
+The plugin admits the 24 geometries with `L = 70`, `C` in 1, 2, 7, 13 and `R` in 1, 2, 3, 4, 7, 13.
+They are the geometries the checkpoint was trained with, except those with `R = 0`. The default is
+`(70, 7, 7)`. A server runs every session at its default geometry, which
+`--hf-overrides '{"default_geometry": [70, 2, 2]}'` changes; no client option selects one.
+
+`R = 0` is refused. NeMo's scalar and per-stream context counters disagree there, so its script
+decodes some frames twice and never decodes the last two ([evidence](evidence.md#zero-right-context)).
+
+### The page
+
+| Entry | Contents | Bytes |
+| --- | --- | --- |
+| `audio_window` | the last 122,880 samples, float32 (the window of `(70, 13, 13)`) | 491,520 |
+| `pred_h`, `pred_c` | LSTM state before the last label, `2 × 640` float32 each | 10,240 |
+| `last_label` | the last label; the blank at the start | 8 |
+| `counters` | samples in the window, left samples, decoded frames, flags | 32 |
+| `geometry` | the stream's `(L, C, R)`, written by its first call and checked by every later one | 24 |
+
+A page is 501,824 bytes at every geometry. Core never preempts a stream, because its tokens cannot
+rebuild the page.
+
+## A serving step
+
+The step reads no device value on the host. The host learns each row's geometry, sample count and
+final flag from the unit's envelope header, which it checks before the step.
+
+1. The step's rows are grouped by geometry. A *group call* checks each row on the device (carrier
+   token, header, zero padding, stream flags, geometry), runs the buffered call and stores the
+   results in a fixed workspace. It writes no page.
+2. After every group, one *commit* writes the pages of the rows that succeeded and fills the step's
+   outputs.
+
+An exception before the commit therefore leaves every page as it was before the step.
+
+**Failures.** A row that fails a host check stores nothing, and its stream ends. A row that fails on
+the device stores only a flag in its page, so later calls of the stream, which core may already have
+launched, fail as well. Other streams are unaffected. An exception that leaves the model ends the
+engine.
+
+### CUDA graphs
+
+Without `--enforce-eager`, core's capture hook records one graph for each captured geometry and
+capture size (a *group cell*) and one commit graph for each capture size. A group of `k` rows replays
+the cell of the smallest capture size that holds `k`; the additional rows write only to spare
+workspace rows.
+
+- `parakeet_execution_arm` selects the encoder: `compiled-graphed` (the default) compiles it with
+  `torch.compile` before capture, and `eager-graphed` captures it uncompiled, for diagnosis.
+- `captured_geometries` lists the geometry-table indices to capture; the default is the server's
+  default geometry. A group at another admitted geometry runs the same function eagerly.
+- `encoder_capture_sizes` sets the capture sizes, with the values the Nemotron plugin accepts.
+
+These are `--hf-overrides` keys. `--enforce-eager` refuses them, since it captures nothing. Core's
+own graphs and compilation have to stay off for this model.
+
+Before memory profiling the model allocates the workspace and its pinned host buffers, and it runs
+the widest call once, so that core's profile counts them. Where core estimates graph memory, a
+profiling capture reports its total plus a 64 MiB margin, and startup fails if the serving capture
+retains more than that.
+
+## Sessions
+
+`ParakeetSessionFactory` subclasses the Nemotron plugin's session factory with this model's packer.
+A call decodes frames that lag the samples received by `R` frames, so word times advance by the
+frames each call decodes, not by the samples received.
+
+The model has no end-of-utterance output. The factory therefore declares no endpointing and refuses
+an endpoint window or a forced end of utterance, and a transcript closes when its stream ends.
+
+## Limits
+
+- float32 only; other precisions are refused.
+- The published English checkpoint only.
+- No endpointing. One final transcript per stream.
+- No client-selected geometry, and no `R = 0`.
+- Core's `POST /v1/audio/transcriptions` is refused. Whole files go through the frontend's file route,
+  as buffered streams.
+- No latency or capacity measurement exists yet.
+- The frontend's session conformance suite has not been run for this plugin's factory.
+
+[docs/evidence.md](evidence.md) states what has been checked and on which code.
+
+## Future roadmap
+
+- Measure latency and capacity on a GPU.
+- Capture shorter windows for a stream's first calls, if the measurements show that they pay.
+- Let a client choose an admitted geometry, once the frontend has an option for it.

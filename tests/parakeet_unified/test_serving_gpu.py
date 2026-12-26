@@ -5,8 +5,9 @@ One ``AsyncLLM`` engine in a child process (``support.engine_child``, mode
 ``"async"``), ``--enforce-eager`` with async scheduling, TF32 off. Three
 clips run concurrently at two geometries, then each clip alone at both, then
 one clip on core's realtime path. Every stream's per-call token IDs equal the
-NeMo references (step 2 showed the CPU port equal to them), and at least one
-recorded step holds rows of both geometries. Not a performance figure.
+NeMo references (the CPU parity tests show the port equal to them), and at
+least one recorded step holds rows of both geometries. Not a performance
+figure.
 
 Needs CUDA, ``PARAKEET_UNIFIED_CKPT`` and ``PARAKEET_UNIFIED_FRAMES``
 (``CLIPS_MANIFEST=REF_DIR``, as in ``test_serving_parity``). With
@@ -34,8 +35,8 @@ GEOMETRIES = ("70_7_7", "70_13_13")
 def settings(model_dir: Path, device_settings: dict | None = None) -> dict:
     return {
         "model": str(model_dir),
-        "config_format": "nemotron_asr_streaming",
-        "tokenizer_mode": "nemotron_asr_streaming",
+        "config_format": "parakeet_unified",
+        "tokenizer_mode": "parakeet_unified",
         "dtype": "float32",
         "enforce_eager": True,
         "async_scheduling": True,
@@ -60,7 +61,7 @@ def clips_and_references() -> tuple[list[dict], dict]:
 
 
 def request(model_dir: Path, clips: list[dict], device_settings=None) -> dict:
-    from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
+    from vllm_parakeet_unified.serving_config import (
         GEOMETRY_TABLE,
     )
 
@@ -197,7 +198,7 @@ def check(reply: dict, model_dir: Path, clips: list[dict], references: dict) -> 
 def test_served_streams_equal_the_references(tmp_path):
     from support.engine_child import run_engine
 
-    from vllm_nemotron_asr_streaming.parakeet_unified.convert import convert
+    from vllm_parakeet_unified.convert import convert
 
     model_dir = convert(CKPT, tmp_path / "converted")
     clips, references = clips_and_references()

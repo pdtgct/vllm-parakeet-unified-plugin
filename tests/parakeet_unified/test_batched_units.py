@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""OR-14: the batched, tensor-only call against step 2's ``buffered_call``.
+"""OR-14: the batched, tensor-only call against ``buffered_call``.
 
 Streams of several lengths run together at every admitted geometry; after each
 call every row's labels, counters, window, stamp and flags must equal the
@@ -14,9 +14,9 @@ torch = pytest.importorskip("torch")
 
 from parakeet_unified.test_buffered_units import _model  # noqa: E402
 
-from vllm_nemotron_asr_streaming.parakeet_unified import batched as BT  # noqa: E402
-from vllm_nemotron_asr_streaming.parakeet_unified import buffered as B  # noqa: E402
-from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (  # noqa: E402
+from vllm_parakeet_unified import batched as BT  # noqa: E402
+from vllm_parakeet_unified import buffered as B  # noqa: E402
+from vllm_parakeet_unified.serving_config import (  # noqa: E402
     GEOMETRY_TABLE,
 )
 

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""OR-9a: the group and commit functions the graphs record, against step 3a's
-batched call.
+"""OR-9a: the group and commit functions the graphs record, against the
+reference batched call.
 
 A step runs through ``graphs.ParakeetGraphs.run_step`` with the stand-in graph
 driver (whose replay calls the function a cell records over the same fixed
@@ -17,7 +17,6 @@ pytest.importorskip("vllm")
 
 from parakeet_unified.test_buffered_units import _model  # noqa: E402
 from support import parakeet_graph_rig as R  # noqa: E402
-
 from vllm_nemotron_asr_streaming.nemotron_asr.advance import (  # noqa: E402
     ROW_STATUS_BURST_OVERFLOW,
     ROW_STATUS_ENVELOPE,
@@ -25,9 +24,10 @@ from vllm_nemotron_asr_streaming.nemotron_asr.advance import (  # noqa: E402
     ROW_STATUS_ROLE_MISMATCH,
     ROW_STATUS_STREAM_FAILED,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified import batched  # noqa: E402
-from vllm_nemotron_asr_streaming.parakeet_unified import buffered as B  # noqa: E402
-from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (  # noqa: E402
+
+from vllm_parakeet_unified import batched  # noqa: E402
+from vllm_parakeet_unified import buffered as B  # noqa: E402
+from vllm_parakeet_unified.serving_config import (  # noqa: E402
     GEOMETRY_TABLE,
 )
 

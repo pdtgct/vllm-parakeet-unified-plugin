@@ -13,21 +13,21 @@ from pathlib import Path
 
 import torch
 from torch import nn
-
 from vllm_nemotron_asr_streaming.nemotron_asr.rnnt import (
     DecodeState,
     Joint,
     Predictor,
     greedy_decode_chunk,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified.checkpoint import load_nemo_archive
-from vllm_nemotron_asr_streaming.parakeet_unified.config import (
+
+from vllm_parakeet_unified.checkpoint import load_nemo_archive
+from vllm_parakeet_unified.config import (
     ParakeetUnifiedConfig,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified.encoder import (
+from vllm_parakeet_unified.encoder import (
     ParakeetUnifiedEncoder,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified.featurizer import (
+from vllm_parakeet_unified.featurizer import (
     ParakeetMelFeaturizer,
 )
 

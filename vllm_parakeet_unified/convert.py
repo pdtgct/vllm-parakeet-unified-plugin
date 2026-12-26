@@ -3,7 +3,7 @@
 
 Run it as::
 
-    python -m vllm_nemotron_asr_streaming.parakeet_unified.convert \
+    python -m vllm_parakeet_unified.convert \
         <model.nemo> <out_dir>
 
 The directory holds ``config.json`` (the serving configuration, with the
@@ -217,10 +217,10 @@ def convert(
 ) -> Path:
     from safetensors.torch import save_file
 
-    from vllm_nemotron_asr_streaming.parakeet_unified.checkpoint import (
+    from vllm_parakeet_unified.checkpoint import (
         load_nemo_archive,
     )
-    from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
+    from vllm_parakeet_unified.serving_config import (
         ParakeetUnifiedServingConfig,
         serving_errors,
     )

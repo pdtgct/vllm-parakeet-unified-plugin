@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""CPU unit tests of step 3a's packing, envelope rules and session.
+"""CPU unit tests of the serving path's packing, envelope rules and session.
 
 * ``plan_call`` gives every call's decoded frames, ring and left counter as
   ``buffered_call`` moves them, at every table geometry: the session times
@@ -25,11 +25,11 @@ torch = pytest.importorskip("torch")
 
 from parakeet_unified.test_buffered_units import _model  # noqa: E402
 
-from vllm_nemotron_asr_streaming.parakeet_unified import buffered as B  # noqa: E402
-from vllm_nemotron_asr_streaming.parakeet_unified.packer import (  # noqa: E402
+from vllm_parakeet_unified import buffered as B  # noqa: E402
+from vllm_parakeet_unified.packer import (  # noqa: E402
     ParakeetPacker,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (  # noqa: E402
+from vllm_parakeet_unified.serving_config import (  # noqa: E402
     CARRIER_WIDTH,
     GEOMETRY_TABLE,
 )
@@ -187,7 +187,7 @@ def _header(valid, *, final=False, version=3, reserved=0.0, index=DEFAULT):
 )
 def test_the_host_envelope_rules(header, width, first, fault):
     pytest.importorskip("vllm")
-    from vllm_nemotron_asr_streaming.parakeet_unified.serving_model import (
+    from vllm_parakeet_unified.serving_model import (
         envelope_rule_fault,
     )
 
@@ -206,10 +206,10 @@ def _factory(engine):
     from support.parakeet_harness import tiny_nemo_config
     from support.vocab import make_vocabulary
 
-    from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
+    from vllm_parakeet_unified.serving_config import (
         ParakeetUnifiedServingConfig,
     )
-    from vllm_nemotron_asr_streaming.parakeet_unified.session import (
+    from vllm_parakeet_unified.session import (
         ParakeetSessionFactory,
     )
 
@@ -259,7 +259,6 @@ def test_label_times_follow_the_decoded_frames_and_forced_eou_is_refused(carrier
     a word's confidence is its labels' mean."""
     from support.fake_engine import Finish, Park
     from support.vocab import ID
-
     from vllm_nemotron_asr_streaming.session.errors import SessionRefused
 
     hello, world = ID["▁hello"], ID["▁world"]
@@ -330,11 +329,11 @@ def test_a_packing_failure_after_a_sent_batch_fails_the_lease(
     """A unit that cannot be built after a batch has been sent fails the
     lease with ``rejected_input`` and requests the task's cancellation."""
     from support.fake_engine import Finish, Park
-
-    from vllm_nemotron_asr_streaming.parakeet_unified import packer as packer_mod
-    from vllm_nemotron_asr_streaming.parakeet_unified.session import FILE_FEED_UNITS
     from vllm_nemotron_asr_streaming.session.errors import SessionFailed
     from vllm_nemotron_asr_streaming.session.factory import FAILED
+
+    from vllm_parakeet_unified import packer as packer_mod
+    from vllm_parakeet_unified.session import FILE_FEED_UNITS
 
     original = packer_mod.ParakeetPacker.iter_file
 
@@ -377,7 +376,7 @@ def test_stream_driver_feeds_units_and_reads_reports(tmp_path):
     import soundfile
     from support import engine_child
 
-    from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
+    from vllm_parakeet_unified.serving_config import (
         GEOMETRY_TABLE,
         ParakeetUnifiedServingConfig,
     )
@@ -445,7 +444,7 @@ def test_serving_errors_refuse_overrides_that_break_the_serving_schema(override,
     or the fixed numerical assumptions."""
     from support import parakeet_harness as ph
 
-    from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
+    from vllm_parakeet_unified.serving_config import (
         ParakeetUnifiedServingConfig,
         serving_errors,
     )
@@ -467,7 +466,7 @@ def test_serving_errors_refuse_another_fft_size():
     STFT; 513 points need the same filterbank bins but frame differently."""
     from support import parakeet_harness as ph
 
-    from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
+    from vllm_parakeet_unified.serving_config import (
         ParakeetUnifiedServingConfig,
         serving_errors,
     )
@@ -483,7 +482,7 @@ def test_serving_errors_refuse_another_fft_size():
 def test_serving_errors_refuse_another_emission_bound():
     from support import parakeet_harness as ph
 
-    from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
+    from vllm_parakeet_unified.serving_config import (
         ParakeetUnifiedServingConfig,
         serving_errors,
     )

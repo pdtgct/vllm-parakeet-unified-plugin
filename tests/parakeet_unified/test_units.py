@@ -13,14 +13,14 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from vllm_nemotron_asr_streaming.parakeet_unified.encoder import (  # noqa: E402
+from vllm_parakeet_unified.encoder import (  # noqa: E402
     subsampled_length,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified.featurizer import (  # noqa: E402
+from vllm_parakeet_unified.featurizer import (  # noqa: E402
     ParakeetMelFeaturizer,
     per_feature_normalize,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified.masks import (  # noqa: E402
+from vllm_parakeet_unified.masks import (  # noqa: E402
     chunked_limited_with_rc_allowed,
     encoder_masks,
 )
@@ -238,7 +238,7 @@ def test_silent_featurizer_matches_nemo() -> None:
 
 
 def _small_config(**overrides):
-    from vllm_nemotron_asr_streaming.parakeet_unified.config import (
+    from vllm_parakeet_unified.config import (
         ParakeetUnifiedConfig,
     )
 
@@ -271,7 +271,7 @@ def _small_config(**overrides):
 
 
 def _small_model(**overrides):
-    from vllm_nemotron_asr_streaming.parakeet_unified.model import (
+    from vllm_parakeet_unified.model import (
         ParakeetUnifiedOffline,
     )
 
@@ -351,7 +351,7 @@ def test_blank_frames_preserve_decode_state() -> None:
 
 
 def test_config_refuses_unsupported_featurizer_and_conv_options() -> None:
-    from vllm_nemotron_asr_streaming.parakeet_unified.config import (
+    from vllm_parakeet_unified.config import (
         ParakeetUnifiedConfig,
     )
 

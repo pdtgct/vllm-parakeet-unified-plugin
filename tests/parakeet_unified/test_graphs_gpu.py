@@ -38,7 +38,7 @@ CHANGED = "70_7_13"
 
 
 def geometry_indexes() -> list[int]:
-    from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
+    from vllm_parakeet_unified.serving_config import (
         GEOMETRY_TABLE,
     )
 
@@ -50,7 +50,7 @@ def geometry_indexes() -> list[int]:
 
 def narrow_index() -> int:
     """A geometry that ``geometry_indexes`` does not capture."""
-    from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
+    from vllm_parakeet_unified.serving_config import (
         GEOMETRY_TABLE,
     )
 
@@ -133,7 +133,8 @@ def request(model_dir: Path, clips: list[dict], arm: str | None, measured: bool)
 def expected_sizes() -> tuple[int, ...]:
     """The capture sizes the engine's configuration implies (four rows)."""
     from vllm_nemotron_asr_streaming import capture_sizes
-    from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
+
+    from vllm_parakeet_unified.serving_config import (
         ParakeetUnifiedServingConfig,
     )
 
@@ -157,7 +158,7 @@ def run(tmp_path, arm: str | None, measured: bool) -> None:
     )
     from support.engine_child import run_engine
 
-    from vllm_nemotron_asr_streaming.parakeet_unified.convert import convert
+    from vllm_parakeet_unified.convert import convert
 
     model_dir = convert(CKPT, tmp_path / "converted")
     clips, references = clips_and_references()

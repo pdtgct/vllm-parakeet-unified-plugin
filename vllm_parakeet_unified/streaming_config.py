@@ -15,8 +15,8 @@ from typing import Any
 
 from vllm.model_executor.models.config import VerifyAndUpdateConfig
 
-from vllm_nemotron_asr_streaming.identity import PARAKEET_ARCHITECTURE
-from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
+from vllm_parakeet_unified.identity import ARCHITECTURE
+from vllm_parakeet_unified.serving_config import (
     OUTPUT_BOUND,
     serving_errors,
 )
@@ -40,7 +40,7 @@ def runner_errors(vllm_config: Any) -> list[str]:
     hf_config = model_config.hf_config
     for key in _CACHE_AWARE_GRAPH_KEYS:
         if getattr(hf_config, key, None) not in (None, False):
-            errors.append(f"{key} is not supported for {PARAKEET_ARCHITECTURE}")
+            errors.append(f"{key} is not supported for {ARCHITECTURE}")
     return errors
 
 
@@ -75,9 +75,9 @@ class ParakeetUnifiedStreamingConfig(VerifyAndUpdateConfig):
         errors += generation_errors(model_config, int(hf_config.eos_token_id))
         if errors:
             raise ValueError(
-                f"{PARAKEET_ARCHITECTURE} configuration refused: " + "; ".join(errors)
+                f"{ARCHITECTURE} configuration refused: " + "; ".join(errors)
             )
-        _turn_off_mm_processor_cache(model_config)
+        _turn_off_mm_processor_cache(model_config, ARCHITECTURE)
 
     @staticmethod
     def verify_and_update_config(vllm_config: Any) -> None:
@@ -86,6 +86,6 @@ class ParakeetUnifiedStreamingConfig(VerifyAndUpdateConfig):
         errors = runner_errors(vllm_config)
         if errors:
             raise ValueError(
-                f"{PARAKEET_ARCHITECTURE} configuration refused: " + "; ".join(errors)
+                f"{ARCHITECTURE} configuration refused: " + "; ".join(errors)
             )
-        check_engine_config(vllm_config, PARAKEET_ARCHITECTURE)
+        check_engine_config(vllm_config, ARCHITECTURE)

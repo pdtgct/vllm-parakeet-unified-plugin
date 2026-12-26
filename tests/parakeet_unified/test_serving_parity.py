@@ -29,7 +29,7 @@ pytestmark = pytest.mark.skipif(not CKPT, reason="PARAKEET_UNIFIED_CKPT is not s
 
 @pytest.fixture(scope="module")
 def converted(tmp_path_factory):
-    from vllm_nemotron_asr_streaming.parakeet_unified.convert import convert
+    from vllm_parakeet_unified.convert import convert
 
     return convert(CKPT, tmp_path_factory.mktemp("converted"))
 
@@ -43,7 +43,7 @@ def test_conversion_keeps_every_tensor_and_the_tokenizer(converted):
     from safetensors.torch import load_file
     from tokenizers import Tokenizer
 
-    from vllm_nemotron_asr_streaming.parakeet_unified.checkpoint import (
+    from vllm_parakeet_unified.checkpoint import (
         load_nemo_archive,
     )
 
@@ -71,7 +71,6 @@ def test_served_tokenizer_decodes_reference_sequences(converted):
     detokenizer drops it where SentencePiece renders `` ⁇ ``; no reference
     sequence holds it."""
     import sentencepiece as spm
-
     from vllm_nemotron_asr_streaming.tokenizer_mode import (
         NemotronAsrStreamingTokenizer,
     )
@@ -90,7 +89,7 @@ def test_served_tokenizer_decodes_reference_sequences(converted):
 
 
 def test_conversion_refuses_another_archive(tmp_path):
-    from vllm_nemotron_asr_streaming.parakeet_unified import convert as C
+    from vllm_parakeet_unified import convert as C
 
     other = tmp_path / "other.nemo"
     other.write_bytes(b"not the admitted archive")
@@ -124,8 +123,8 @@ def test_served_calls_equal_nemos_labels_and_frames(converted, clip, ref):
     from support import model_harness as h
     from support import parakeet_harness as ph
 
-    from vllm_nemotron_asr_streaming.parakeet_unified import buffered as B
-    from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
+    from vllm_parakeet_unified import buffered as B
+    from vllm_parakeet_unified.serving_config import (
         GEOMETRY_TABLE,
     )
 

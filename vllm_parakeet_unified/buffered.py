@@ -30,13 +30,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import torch
-
 from vllm_nemotron_asr_streaming.nemotron_asr.rnnt import DecodeState
 from vllm_nemotron_asr_streaming.nemotron_asr.state_profile import (
     StateDescriptor,
     StateLayout,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified.config import (
+
+from vllm_parakeet_unified.config import (
     ParakeetUnifiedConfig,
 )
 

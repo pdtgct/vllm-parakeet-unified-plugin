@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The engine-facing Parakeet Unified model and its model state (step 3a).
+"""The engine-facing Parakeet Unified model and its model state.
 
-The model serves the buffered streaming call of step 2 through core's
-input-driven streams: one unit per row, one page per stream, the shared
-state layer, output ring, screening and failure reporting. Step 3a is the
-eager reference path: no CUDA graph, every shape fixed by the geometry, and
-nothing read back to the host inside a step beyond what the screened envelope
-header already told it.
+The model serves the buffered streaming call through core's input-driven
+streams: one unit per row, one page per stream, and the Nemotron plugin's state
+layer, output ring, screening and failure reporting. The geometry fixes every
+shape, and a step reads nothing back to the host beyond what the screened
+envelope header already told it, so core's capture hook can record the step as
+CUDA graphs (``graphs``); ``--enforce-eager`` runs the same functions eagerly.
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ from vllm.model_executor.models.interfaces import (
     SupportsTranscription,
 )
 from vllm.multimodal import MULTIMODAL_REGISTRY
-
 from vllm_nemotron_asr_streaming import capture_sizes, engine_flags
 from vllm_nemotron_asr_streaming.nemotron_asr.advance import write_rejected_rows
 from vllm_nemotron_asr_streaming.nemotron_asr.label_values import TOKEN_VALUE_NAMES
@@ -40,24 +39,25 @@ from vllm_nemotron_asr_streaming.nemotron_asr.processor import (
     NemotronASRProcessingInfo,
 )
 from vllm_nemotron_asr_streaming.nemotron_asr.state_layer import NemotronStateLayer
-from vllm_nemotron_asr_streaming.parakeet_unified import graphs
-from vllm_nemotron_asr_streaming.parakeet_unified.buffered import (
+
+from vllm_parakeet_unified import graphs
+from vllm_parakeet_unified.buffered import (
     LEFT_SAMPLES,
     RING_SAMPLES,
     SAMPLES_PER_FRAME,
     Geometry,
     build_state_layout,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified.model import (
+from vllm_parakeet_unified.model import (
     ParakeetUnifiedOffline,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
+from vllm_parakeet_unified.serving_config import (
     ARCHITECTURE,
     ENVELOPE_HEADER_VALUES,
     GEOMETRY_TABLE,
     OUTPUT_BOUND,
 )
-from vllm_nemotron_asr_streaming.parakeet_unified.streaming_config import (
+from vllm_parakeet_unified.streaming_config import (
     runner_errors,
 )
 
@@ -286,7 +286,7 @@ class ParakeetUnifiedForRNNT(nn.Module, SupportsTranscription, SupportsPersisten
         **_: Any,
     ) -> Any:
         """Pack core's realtime audio at the server's geometry."""
-        from vllm_nemotron_asr_streaming.parakeet_unified.packer import pack_realtime
+        from vllm_parakeet_unified.packer import pack_realtime
 
         if request_prompt:
             raise ValueError("prompt is not supported for this model")

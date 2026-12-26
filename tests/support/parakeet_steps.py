@@ -58,7 +58,7 @@ def _peak(device: Any, run: Any) -> tuple[Any, int]:
 
 
 def install(worker: Any) -> bool:
-    from vllm_nemotron_asr_streaming.parakeet_unified import batched
+    from vllm_parakeet_unified import batched
 
     model = _model(worker)
     if getattr(model, "_steps_recorded", False):
@@ -70,7 +70,7 @@ def install(worker: Any) -> bool:
     current: dict[str, Any] = {"step": None}
 
     def recording_stage(core: Any, geometry: Any, *args: Any, **kwargs: Any) -> Any:
-        from vllm_nemotron_asr_streaming.parakeet_unified.buffered import (
+        from vllm_parakeet_unified.buffered import (
             RING_SAMPLES,
         )
 

@@ -15,19 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-
 from vllm_nemotron_asr_streaming.locales import default_locale
-from vllm_nemotron_asr_streaming.parakeet_unified.buffered import (
-    SAMPLES_PER_FRAME,
-    Geometry,
-)
-from vllm_nemotron_asr_streaming.parakeet_unified.packer import (
-    ParakeetPacker,
-    ParakeetUnit,
-)
-from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (
-    GEOMETRY_TABLE,
-)
 from vllm_nemotron_asr_streaming.session.errors import SessionRefused
 from vllm_nemotron_asr_streaming.session.factory import (
     FILE_FEED_UNITS,
@@ -51,6 +39,18 @@ from vllm_nemotron_asr_streaming.session.segments import (
     join_finals,
 )
 from vllm_nemotron_asr_streaming.session.vocabulary import Vocabulary
+
+from vllm_parakeet_unified.buffered import (
+    SAMPLES_PER_FRAME,
+    Geometry,
+)
+from vllm_parakeet_unified.packer import (
+    ParakeetPacker,
+    ParakeetUnit,
+)
+from vllm_parakeet_unified.serving_config import (
+    GEOMETRY_TABLE,
+)
 
 #: The encoder frame: 10 ms hop times subsampling 8.
 FRAME_MS = 80

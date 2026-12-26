@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vllm-parakeet-unified"
+version = "0.1.0rc1"
+description = "Out-of-tree plugin for buffered streaming Parakeet Unified ASR on vLLM core (RFC 1 + RFC 2 build)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+authors = [{name = "Pete Tanski"}]
+# The Nemotron streaming plugin, pinned by its full commit (an immutable
+# reference); vllm_parakeet_unified/_nemotron_pin.py repeats the commit. vLLM core
+# is the deployment's, not a declared dependency. A direct git reference cannot
+# be uploaded to PyPI: it would change before any PyPI release.
+dependencies = [
+    "vllm-nemotron-asr-streaming @ git+https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin.git@bff9979382c7ed04227b08f2a72d755b0cfbb1dc",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+# The frontend this plugin is tested with, vllm-riva-frontend v0.5.0rc2, by the
+# full commit of its release tag. The session-entry tests use it; it is not a
+# dependency of the package, and a dependency group stays out of the built
+# metadata.
+[dependency-groups]
+test = [
+    "pytest>=8",
+    "vllm-riva-frontend @ git+https://github.com/pdtgct/vllm-riva-frontend.git@1f7a89a87dddef521c83a50e36fd95c755414109",
+]
+
+[project.entry-points."vllm.general_plugins"]
+parakeet_unified = "vllm_parakeet_unified:register"
+
+[project.entry-points."vllm_riva_frontend.session_factories"]
+parakeet_unified = "vllm_parakeet_unified:create_session_factory"
+
+[project.urls]
+Repository = "https://github.com/pdtgct/vllm-parakeet-unified-plugin"
+
+[tool.setuptools.packages.find]
+include = ["vllm_parakeet_unified*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
+addopts = "--import-mode=importlib"
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]

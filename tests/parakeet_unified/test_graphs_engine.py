@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """OR-9b, engine half: streams served through the graphed runner on the CPU
 (core's startup order, the stand-in graph driver) give the labels and frames
-of step 2's buffered call, as the eager runner of step 3a does."""
+of the single-stream buffered call, as the eager runner does."""
 
 from __future__ import annotations
 
@@ -17,8 +17,8 @@ from parakeet_unified.test_serving_engine import (  # noqa: E402
 )
 from support.parakeet_graph_env import build_graphed  # noqa: E402
 
-from vllm_nemotron_asr_streaming.parakeet_unified import buffered as B  # noqa: E402
-from vllm_nemotron_asr_streaming.parakeet_unified.serving_config import (  # noqa: E402
+from vllm_parakeet_unified import buffered as B  # noqa: E402
+from vllm_parakeet_unified.serving_config import (  # noqa: E402
     GEOMETRY_TABLE,
 )
 
@@ -100,7 +100,7 @@ def test_the_replay_check_notices_a_store_to_a_page_the_step_does_not_name(
 ):
     from support import parakeet_graph_checks as checks
 
-    from vllm_nemotron_asr_streaming.parakeet_unified import graphs
+    from vllm_parakeet_unified import graphs
 
     env = build_graphed(monkeypatch, tmp_path, keys={"captured_geometries": [WIDE]})
     env.core.startup(warmup=True)
@@ -163,7 +163,7 @@ def test_views_that_do_not_fit_are_refused_before_any_slot_is_claimed(
 ):
     from parakeet_unified.test_serving_engine import _first, _step
 
-    from vllm_nemotron_asr_streaming.parakeet_unified import graphs
+    from vllm_parakeet_unified import graphs
 
     env = build_graphed(monkeypatch, tmp_path, keys={"captured_geometries": [OTHER]})
     env.core.startup(warmup=True)

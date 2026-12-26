@@ -36,7 +36,7 @@ pytestmark = pytest.mark.skipif(
     reason="PARAKEET_UNIFIED_CKPT, _CLIPS and _REF are not all set",
 )
 
-# The design's reference set: 20 utterances up to 20 s and 2 above.
+# The reference set: 20 utterances up to 20 s and 2 above.
 MIN_SHORT_CLIPS = 20
 MIN_LONG_CLIPS = 2
 DECODING = {"strategy": "greedy_batch", "loop_labels": True, "max_symbols": 10}
@@ -82,7 +82,7 @@ def test_reference_set_is_complete() -> None:
 
 @pytest.fixture(scope="module")
 def model():
-    from vllm_nemotron_asr_streaming.parakeet_unified.model import (
+    from vllm_parakeet_unified.model import (
         ParakeetUnifiedOffline,
     )
 
