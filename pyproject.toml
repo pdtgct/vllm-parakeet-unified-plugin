@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vllm-parakeet-unified"
-version = "0.1.0rc1"
+version = "0.1.0rc2"
 description = "Out-of-tree plugin for buffered streaming Parakeet Unified ASR on vLLM core (RFC 1 + RFC 2 build)."
 readme = "README.md"
 requires-python = ">=3.11"
