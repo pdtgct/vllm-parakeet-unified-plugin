@@ -306,8 +306,9 @@ three and a half, and the second under two.
 With step 3's options, an earlier commit served 40 real-time streams over `/v1/realtime` on one A40, with 95% of
 final transcripts within 560 ms ([evidence](evidence.md#latency-and-capacity-on-an-a40)).
 
-The live server's other Riva endpoints, among them the file route, have not been run with this model on a GPU,
-and no test has served several clients at once over them.
+The frontend's two endpoints for whole files were measured with the live server on one A40
+([evidence](evidence.md#whole-files-on-an-a40)). Apart from these two and `StreamingRecognize`, the Riva
+endpoints have not been run with this model on a GPU, and no test has streamed for several clients at once over the Riva endpoints.
 
 Step 7 has been checked on a CPU only: the encoder and decoder against NeMo's offline token IDs with the published
 checkpoint, and the three routes with a small random model.

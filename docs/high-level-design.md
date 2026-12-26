@@ -139,8 +139,9 @@ engine.
 ### Encoder precision
 
 `experimental_encoder_compute_dtype` in `--hf-overrides` sets the dtype of the encoder's weights and
-compute: `"float32"`, the default, or `"float16"`. The float16 encoder is experimental and has not been
-measured on a GPU.
+compute: `"float32"`, the default, or `"float16"`. The float16 encoder is experimental. On one A40 it
+kept the word error rate of float32 and served at least three times as many real-time streams
+([evidence](evidence.md#the-float16-encoder-on-an-a40)).
 
 | Part | Dtype |
 | --- | --- |
@@ -287,7 +288,7 @@ refuses the options that name a geometry or a capture size.
 - Core's `POST /v1/audio/transcriptions` is refused. The frontend's file route accepts whole files,
   as buffered streams.
 - Latency and capacity are measured on one A40 at the default geometry only
-  ([evidence](evidence.md#latency-and-capacity-on-an-a40)).
+  ([float32](evidence.md#latency-and-capacity-on-an-a40), [float16 encoder](evidence.md#the-float16-encoder-on-an-a40)).
 
 [docs/evidence.md](evidence.md) states what has been checked and on which code.
 

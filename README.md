@@ -121,10 +121,12 @@ Those that name a geometry or a capture size are for the live mode; the whole-fi
   `--hf-overrides`, control the capture. The [design](docs/high-level-design.md#cuda-graphs) describes
   them.
 - `--hf-overrides '{"experimental_encoder_compute_dtype": "float16"}'` holds the encoder's weights at float16
-  and computes the encoder at float16. This option is **experimental** and off by default: the default is
-  `"float32"`. It has not been measured on a GPU, neither for accuracy nor for speed. Keep `--dtype float32`:
-  the features, the decoder and the stream's state stay at float32. The
-  [design](docs/high-level-design.md#encoder-precision) describes it.
+  and computes the encoder at float16. This option is **experimental** and newer than v0.1.0rc2: to use it, install
+  the plugin from commit `f08190d5ede820a133294640544b834ff03bc9fc` in place of the tag. It is off by default: the default is
+  `"float32"`. On one A40 it served at least 120 real-time streams within the limits where float32 served 40, with
+  the same word error rate ([evidence](docs/evidence.md#the-float16-encoder-on-an-a40)). It has been measured on
+  that one GPU, with short read speech at the default geometry. Keep `--dtype float32`: the features, the decoder
+  and the stream's state stay at float32. The [design](docs/high-level-design.md#encoder-precision) describes it.
 
 ## Limits
 
@@ -146,7 +148,8 @@ Live:
   as the H100, so set the option there. The [design](docs/high-level-design.md#limits) gives the cause.
 - Capacity is measured on one A40 only: with the command above, 40 real-time streams at the default
   geometry, with 95% of final transcripts within 560 ms of the final commit ([evidence](docs/evidence.md#latency-and-capacity-on-an-a40)).
-- The Riva endpoints have been checked with three short clips, one at a time, not under load.
+- Of the Riva endpoints, only the two that take whole files have been measured under load
+  ([evidence](docs/evidence.md#whole-files-on-an-a40)). Streaming over them was checked with three short clips, one at a time.
 
 Whole files:
 
