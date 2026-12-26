@@ -220,7 +220,7 @@ The server's command adds `--hf-overrides '{"experimental_encoder_compute_dtype"
 - **Every captured size (OR-17):** at each of the 19 sizes from 1 to 128 rows, that many streams of speech, silence, clipped
   audio and noise ran on one engine. No value that the step checks was non-finite, each replayed step equalled the direct call
   bit for bit, and the token IDs equalled a float32 reference in all 1,052 speech streams.
-- **Accuracy:** against the float32 transcripts of 768 utterances, 766 were identical and two differed only in one punctuation mark and a trailing space. The
+- **Accuracy:** against the float32 transcripts of 768 utterances, 766 were identical and two differed only in one punctuation mark. The
   word error rate was 1.80% for both. The paired difference was 0.00 points (95% interval 0.00 to 0.00).
 - **Repeatability:** each utterance had the same transcript in every float16 pass that contained it, across seven passes
   on two servers.
