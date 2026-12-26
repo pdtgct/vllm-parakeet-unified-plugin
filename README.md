@@ -5,7 +5,7 @@ An out-of-tree [vLLM](https://github.com/vllm-project/vllm) plugin that serves
 English RNN-T speech recognition model, as a buffered streaming model. vLLM keeps each stream's
 audio window and decoder state between engine steps.
 
-**Status: pre-release (`0.1.0rc1`).** It needs a vLLM core build that no vLLM release contains; see
+**Status: pre-release (`0.1.0rc2`).** It needs a vLLM core build that no vLLM release contains; see
 [Requirements](#requirements). The GPU tests and the server
 have run on one A40; [docs/evidence.md](docs/evidence.md) says what was measured.
 
@@ -49,7 +49,7 @@ Use a fresh virtual environment.
 2. Install this plugin. pip also installs the Nemotron streaming plugin at the pinned commit:
 
    ```bash
-   pip install "git+https://github.com/pdtgct/vllm-parakeet-unified-plugin.git@v0.1.0rc1"
+   pip install "git+https://github.com/pdtgct/vllm-parakeet-unified-plugin.git@v0.1.0rc2"
    ```
 
 3. For the Riva endpoints, install the frontend:
@@ -80,7 +80,7 @@ vllm serve ./parakeet-unified-converted \
     --config-format parakeet_unified \
     --tokenizer-mode parakeet_unified \
     --max-model-len 2048 \
-    --max-num-seqs 4
+    --max-num-seqs 128
 ```
 
 Live streams use core's `/v1/realtime` WebSocket. Clients send the model name that `GET /v1/models` returns;
@@ -118,7 +118,7 @@ list. The Riva frontend's README gives the endpoints and the options that enable
 - With the compiled encoder, the default, the server refuses `--max-num-seqs` above 388 at the default
   geometry, and above 340 at the widest, `[70, 13, 13]`. vLLM's own default is 1024 on large GPUs such
   as the H100, so set the option there. The [design](docs/high-level-design.md#limits) gives the cause.
-- Capacity is measured on one A40 only: with `--max-num-seqs 128`, 40 real-time streams at the default
+- Capacity is measured on one A40 only: with the command above, 40 real-time streams at the default
   geometry, with 95% of final transcripts within 560 ms of the final commit ([evidence](docs/evidence.md#latency-and-capacity-on-an-a40)).
 - The Riva endpoints have been checked with three short clips, one at a time, not under load.
 

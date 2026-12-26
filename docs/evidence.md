@@ -1,9 +1,9 @@
 # Evidence
 
-Four records were measured on this package: the [installed package on an A40](#the-installed-package-on-an-a40),
+Five records were measured on this package: the [installed package on an A40](#the-installed-package-on-an-a40),
 the [graph memory and start checks](#graph-memory-and-row-limits-on-an-a40), the
-[latency and capacity measurement](#latency-and-capacity-on-an-a40) and the
-[session conformance check](#session-conformance-on-cpu). Every other record was measured before
+[latency and capacity measurement](#latency-and-capacity-on-an-a40), the
+[quick start](#the-quick-start-on-an-a40) and the [session conformance check](#session-conformance-on-cpu). Every other record was measured before
 this package was split from the
 [Nemotron streaming plugin](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin), where the
 code was the subpackage `vllm_nemotron_asr_streaming/parakeet_unified/`. Commits named in those
@@ -27,6 +27,7 @@ The check IDs are defined in the
 | [The installed package](#the-installed-package-on-an-a40): the GPU tests, registration and served routes | A40 | this repository, `ad18cf7`; v0.1.0rc1 has the same package code except for the Nemotron pin |
 | [Graph memory and row limits](#graph-memory-and-row-limits-on-an-a40): OR-9e, OR-9f | A40 | this repository, `a162f51` and `2cabde8` |
 | [Latency and capacity](#latency-and-capacity-on-an-a40) | A40 | this repository, `2cabde8` |
+| [The quick start](#the-quick-start-on-an-a40): its commands as written | A40 | this repository, `75fb00b`; v0.1.0rc2 has the same package code |
 
 The speech clips are utterances of [LibriSpeech](https://www.openslr.org/12) test-clean (CC BY 4.0). The references come from NeMo
 `fa60262c18` and checkpoint `nvidia/parakeet-unified-en-0.6b` revision `fe53cd88` (SHA-256
@@ -206,6 +207,25 @@ Nemotron plugin at `a847dc1`. The limits and the search were fixed before the ru
 
 This is one GPU, one geometry and short read speech. It does not show how long a server sustains the load, or how
 the Riva endpoints perform. The run logs are not public.
+
+## The quick start on an A40
+
+One run on 2026-12-26 (UTC) of the [quick start](quickstart.md)'s commands at `75fb00b`, cut from the page by a script and
+run in an empty directory, a new home directory and new virtual environments. Two things differed from the page: the
+plugin's reference `@v0.1.0rc2` was replaced by the commit, because the tag did not exist yet, and `sample.wav` was a
+LibriSpeech test-clean clip that was already 16 kHz mono.
+
+| Step | Result | Seconds |
+| --- | --- | --- |
+| 1. Install the vLLM build and the plugin | done | 297 |
+| 2. Download and convert the checkpoint | done | 13 |
+| 3. Serve with `--max-num-seqs 128` | ready | 211 |
+| 4. Check the server | healthy, model listed | 1 |
+| 5. Stream the file over `/v1/realtime` | the clip's 28 words, no error | 12 |
+| 6. Install the frontend and serve with both plugins | ready, both checks | 101 |
+| 6. Stream the file with NVIDIA's `transcribe_file.py` | the same transcript | 18 |
+
+This checks that the page works for one clip, one stream at a time. The run logs are not public.
 
 ## Session conformance on CPU
 
