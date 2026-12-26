@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copied from vllm-nemotron-asr-streaming-plugin c201f17,
-# tests/support/fake_engine.py, trimmed to what this suite uses
+# tests/support/fake_engine.py, trimmed to what this suite uses,
+# with its core line references updated to fab1cba836
 """An in-process double of the target core's persistent-state stream.
 
 It models what the ``session`` design states about the target core

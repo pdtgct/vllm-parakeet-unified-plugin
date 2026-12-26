@@ -78,8 +78,8 @@ One functional run on 2026-12-25 of `tests/parakeet_unified/test_serving_gpu.py`
   test uses core's realtime serving code in process, not a WebSocket.
 - Result: passed. The 13 streams with a reference (the clips together, alone, and four at once at
   `(70, 13, 13)`) have the reference's token IDs for every call. The realtime stream's token IDs equal
-  the reference's, and its text equals their decoded text. The four full-window streams repeat a clip
-  eight times and have no reference: the test checks that every call and the stream end with `stop`,
+  the reference's, and its text equals their decoded text. The four memory streams, also at `(70, 13, 13)`,
+  repeat a clip eight times and have no reference: the test checks that every call and the stream end with `stop`,
   and uses them for the memory check. Of 59 recorded steps, 2 held rows of both geometries and 11 held 4 full-window
   rows at `(70, 13, 13)`. The profiling call peaked at 200.7 MiB and the largest step at 198.7 MiB.
 
@@ -93,7 +93,7 @@ One functional run on 2026-12-26 (UTC) of `tests/parakeet_unified/test_graphs_gp
 - Result: 4 passed, none skipped.
 - **OR-9c.** In `compiled-graphed` and in `eager-graphed`, every stream with a reference has the
   reference's token IDs: per call for the file streams, in total for the realtime stream. The four
-  full-window streams and the stream at the uncaptured `(70, 1, 1)` have no reference; the test checks
+  memory streams and the stream at the uncaptured `(70, 1, 1)` have no reference; the test checks
   that they end with `stop`. Each engine ran 109 steps with no eager step at a captured geometry. The
   stream at `(70, 1, 1)` ran 40 group calls eagerly. The stream that changed geometry failed on its
   second call with the geometry status and on its third, already launched, with the stream-failed
@@ -134,6 +134,6 @@ the check.
 - Latency and capacity.
 - The Riva endpoints with this model, on any device. On CPU, the frontend accepts this plugin's session
   factory, and the factory passes the frontend's session conformance suite as described
-  [below](#session-conformance-on-cpu).
+  [above](#session-conformance-on-cpu).
 - `vllm serve` with this model, and core's `/v1/realtime` over a WebSocket.
 - Precisions other than float32, GPUs other than the A40, and more than four rows in a step on a GPU.

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copied from vllm-nemotron-asr-streaming-plugin c201f17,
-# tests/support/model_harness.py, trimmed to what this suite uses
+# tests/support/model_harness.py, trimmed to what this suite uses,
+# with its core line references updated to fab1cba836
 """The real model and model state on CPU, driven as core's model runner drives
 them on the target core, ``pdtgct/vllm`` at ``fab1cba836``
 (``vllm/v1/worker/gpu/model_runner.py``:

@@ -15,7 +15,7 @@ authors = [{name = "Pete Tanski"}]
 # is the deployment's, not a declared dependency. A direct git reference cannot
 # be uploaded to PyPI: it would change before any PyPI release.
 dependencies = [
-    "vllm-nemotron-asr-streaming @ git+https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin.git@bff9979382c7ed04227b08f2a72d755b0cfbb1dc",
+    "vllm-nemotron-asr-streaming @ git+https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin.git@2336addb7dde07841055fc7b5e6356fe82f726f7",
 ]
 
 [project.optional-dependencies]

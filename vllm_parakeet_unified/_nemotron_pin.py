@@ -9,4 +9,4 @@ a move of the pin changes the package's hash, and so the cache key. It must
 equal the commit in ``pyproject.toml``'s dependency.
 """
 
-NEMOTRON_COMMIT = "bff9979382c7ed04227b08f2a72d755b0cfbb1dc"
+NEMOTRON_COMMIT = "2336addb7dde07841055fc7b5e6356fe82f726f7"
