@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
@@ -23,32 +24,42 @@ class Arm:
     #: Core estimates the graph's memory before it sizes the KV cache. The
     #: default is an extensible KV cache, sized from the memory left afterwards.
     estimates_graphs: bool
-    #: The most labels in 1,000 that may differ from the eager arm over all
-    #: files, or ``None`` where no label may differ. A file has its own
-    #: allowance as well.
-    changed_per_thousand: float | None
+    #: The measure of :func:`whole_file_steps.difference` that the encoder gate
+    #: bounds, and its bound (:func:`encoder_problems`).
+    encoder_measure: str
+    encoder_bound: float
 
 
-#: Why the two compiled arms may differ from the eager one at all: a label whose
-#: two best scores are nearly equal can change with the last digits of the
-#: encoder's output. The files are cut from about 200 s of distinct speech, so
-#: one such label returns in up to 40 places, and a changed mark can change the
-#: next word's capital.
+#: The bounds of the encoder's output lie between two figures of the real
+#: checkpoint on the CPU: what padding and batching change in one file, and what
+#: masks that are one frame too long change at the file's end. Each is a frame's
+#: relative L2 difference. The mask error changes the last frame by at least
+#: 0.2, and by at least 8e-2 where only the attention's mask has it.
 #:
-#: * ``compiled``: compiled and eager float32 encoders differ by less than 1e-6
-#:   in the live mode, so no change is expected. 2 in 1,000 is one such label
-#:   in every place it returns. The clips with NeMo references stay exact.
-#: * ``compiled-float16``: 766 of 768 live transcripts equalled the float32 ones
-#:   and two differed in one mark, under 1 label in 10,000. 2 in 1,000 is again
-#:   one such label in every place it returns.
+#: * float32: padding and batching change the worst frame by at most 1e-5. The
+#:   bound, 1e-3, leaves a factor of 100 for the GPU's kernels.
+#: * float16: they change the worst frame by up to 2.2e-2, too near the mask
+#:   error for a bound, so that figure is recorded only. The last frame, where a
+#:   padding or mask error is largest, changes by at most 1.7e-3. Its bound,
+#:   2e-2, leaves a factor of 10.
+ARMS = {
+    "eager": Arm(True, "float32", False, "worst", 1e-3),
+    "compiled": Arm(False, "float32", True, "worst", 1e-3),
+    "compiled-float16": Arm(False, "float16", False, "last", 2e-2),
+}
+
+#: The most labels in 1,000 of a compiled arm that may differ from the eager arm
+#: over all files. A label whose two best scores are nearly equal can change with
+#: the last digits of the encoder's output. In the live mode 766 of 768 float16
+#: transcripts equalled the float32 ones and two differed in one mark, under 1
+#: label in 10,000, and compiled float32 output differed from eager by less than
+#: 1e-6. But the files are cut from about 200 s of distinct speech, so one such
+#: label returns in up to 40 places, and a changed mark can change the next
+#: word's capital: 2 in 1,000 is one such label in every place it returns.
 #:
 #: The decoder has no allowance: it runs in float32 in each arm, and
 #: :func:`decoder_problems` compares it on the same encoder output.
-ARMS = {
-    "eager": Arm(True, "float32", False, None),
-    "compiled": Arm(False, "float32", True, 2),
-    "compiled-float16": Arm(False, "float16", False, 2),
-}
+CHANGED_PER_THOUSAND = 2
 
 
 def allowance(labels: int) -> int:
@@ -193,14 +204,40 @@ def edits(got: Sequence[int], want: Sequence[int]) -> int:
     return row[-1]
 
 
+def differences(
+    got: Mapping[str, Sequence[int]], want: Mapping[str, Sequence[int]]
+) -> dict[str, list[dict[str, Any]]]:
+    """Where each file of ``want`` that differs does so: the first label's
+    position in ``want``, the labels on both sides and the three before them. A
+    near tie that returns with its clip has the same labels each time."""
+    found = {}
+    for name, labels in want.items():
+        other = list(got.get(name, ()))
+        if other != list(labels):
+            changes = SequenceMatcher(None, labels, other, autojunk=False)
+            found[name] = [
+                {
+                    "at": i,
+                    "after": list(labels[max(i - 3, 0) : i]),
+                    "want": list(labels[i:j]),
+                    "got": other[k:m],
+                }
+                for change, i, j, k, m in changes.get_opcodes()
+                if change != "equal"
+            ]
+    return found
+
+
 def transcript_problems(
     got: Mapping[str, Sequence[int]],
     want: Mapping[str, Sequence[int]],
-    changed_per_thousand: float | None,
+    *,
+    changed_per_thousand: float | None = None,
+    exact: bool = False,
 ) -> list[str]:
     """``want``'s files in ``got``: each has a transcript, each is within its own
-    allowance and all are within ``changed_per_thousand``. ``None`` allows no
-    difference."""
+    allowance, and all are within ``changed_per_thousand`` if given. ``exact``
+    allows no difference."""
     problems, changed = [], 0
     for name, labels in want.items():
         if not labels:
@@ -210,36 +247,32 @@ def transcript_problems(
         else:
             count = edits(got[name], labels)
             changed += count
-            allowed = 0 if changed_per_thousand is None else allowance(len(labels))
+            allowed = 0 if exact else allowance(len(labels))
             if count > allowed:
                 problems.append(
                     f"{name}: {count} of {len(labels)} labels differ, more than "
                     f"{allowed}"
                 )
     total = sum(map(len, want.values()))
-    if 1000 * changed > (changed_per_thousand or 0) * total:
+    if (
+        changed_per_thousand is not None
+        and 1000 * changed > changed_per_thousand * total
+    ):
         problems.append(
             f"{changed} of {total} labels differ, more than "
-            f"{changed_per_thousand or 0} in 1,000"
+            f"{changed_per_thousand} in 1,000"
         )
     return problems
 
 
-def batch_size_problems(
+def batch_size_references(
     got: Mapping[str, Sequence[int]], groups: Sequence[Sequence[str]]
-) -> list[str]:
-    """Files with the same audio have the same labels, whatever their batch. No
-    allowance: in the live mode each transcript was the same in seven passes of
-    different batches, with the float16 encoder too."""
-    problems = []
-    for first, *others in groups:
-        problems += [
-            f"{name}: {edits(got[name], got[first])} labels differ from {first}, "
-            "which has the same audio"
-            for name in others
-            if list(got[name]) != list(got[first])
-        ]
-    return problems
+) -> dict[str, Sequence[int]]:
+    """For :func:`transcript_problems`: the labels of each group's first file as
+    the reference of the others, which have the same audio in other batches.
+    Another batch size rounds the encoder's output differently, so each file has
+    its allowance. :func:`encoder_problems` bounds the output itself."""
+    return {name: got[first] for first, *others in groups for name in others}
 
 
 # ----------------------------------------------------------------- worker
@@ -317,8 +350,38 @@ def decoder_problems(report: Mapping[str, Any], arm: Arm) -> list[str]:
     return problems
 
 
-#: Memory the driver may take after core's profile, for the code of kernels that
-#: run for the first time.
+def encoder_problems(report: Mapping[str, Any], arm: Arm) -> list[str]:
+    """At each length, one file's encoder output in the largest batch, alone and
+    from the eager encoder without padding is the same up to rounding. This
+    tells rounding, which may change a label, from a padding or batching error."""
+    from vllm_parakeet_unified.whole_file_config import BUCKETS
+
+    largest: dict[int, int] = {}
+    for step in report["steps"]:
+        for bucket, rows in step["batches"]:
+            largest[bucket] = max(rows, largest.get(bucket, 0))
+    records = {record["bucket"]: record for record in report["encoder"]}
+    problems = []
+    for bucket in BUCKETS:
+        record = records.get(bucket, {})
+        if record.get("rows") != largest.get(bucket):
+            problems.append(f"no file of the largest batch at {bucket} was compared")
+        for pair in ("batch and alone", "batch and unpadded", "alone and unpadded"):
+            if pair not in record:
+                problems.append(f"{pair} at {bucket} were not compared")
+                continue
+            value = record[pair][arm.encoder_measure]
+            # Not a number fails too.
+            if not value <= arm.encoder_bound:
+                problems.append(
+                    f"{pair} at {bucket}: the {arm.encoder_measure} frame differs by "
+                    f"{value:.2e}, more than {arm.encoder_bound:.0e}: {record[pair]}"
+                )
+    return problems
+
+
+#: Memory the driver may give out after core's profile, for the code of kernels
+#: that run for the first time.
 DRIVER_SLACK = 256 << 20
 
 
@@ -329,7 +392,8 @@ def memory_problems(report: Mapping[str, Any], arm: Arm) -> list[str]:
     what stayed allocated. Each step's peak above the idle engine is at most
     that. Where core also charged the graph (or there is none), the idle engine
     and the largest step together stay within everything it charged, the
-    weights, buffers and compiled code included."""
+    weights, buffers and compiled code included. Memory that something other than
+    PyTorch takes during the steps counts too, in every arm."""
     core = report["core"]
     activation = core["peak_activation_memory"] - core["cudagraph_memory_estimate"]
     peaks = [step["peak_bytes"] for step in report["steps"]]
@@ -342,8 +406,14 @@ def memory_problems(report: Mapping[str, Any], arm: Arm) -> list[str]:
     ]
     if arm.estimates_graphs and core["cudagraph_memory_estimate"] <= 0:
         problems.append("core did not charge the decoder's graph")
+    outside = max(step["outside_bytes"] for step in report["steps"])
+    if outside > DRIVER_SLACK:
+        problems.append(
+            f"{outside} bytes were taken outside PyTorch after the start, more than "
+            f"{DRIVER_SLACK}"
+        )
     if arm.estimates_graphs or arm.enforce_eager:
-        used = report["idle_bytes"] + max(peaks)
+        used = report["idle_bytes"] + max(peaks) + max(outside, 0)
         charged = core["total_consumed"] + core["peak_activation_memory"]
         if used > charged + DRIVER_SLACK:
             problems.append(

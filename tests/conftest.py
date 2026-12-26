@@ -28,6 +28,8 @@ without it.
   wrote (about 6 MB, so it is not in the repository).
 * ``PARAKEET_UNIFIED_EVIDENCE``: optional; a directory in which the GPU tests
   leave their requests, replies and logs.
+* ``PARAKEET_UNIFIED_ENGINE_SECONDS``: optional; the longest run of one engine
+  of ``test_whole_file_gpu``, 3600 by default.
 """
 
 from __future__ import annotations

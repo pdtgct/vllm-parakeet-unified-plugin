@@ -196,6 +196,48 @@ def core():
     return ParakeetUnifiedOffline.from_nemo(CKPT)
 
 
+@needs_references
+@pytest.mark.parametrize("name", ["eager", "compiled-float16"])
+def test_the_gpu_bounds_separate_rounding_from_a_mask_error(monkeypatch, name):
+    """The basis of ``whole_file_checks.ARMS``'s encoder bounds, on one file of
+    7.44 s: the masks one frame too long, all of them and the attention's
+    alone."""
+    from support.whole_file_checks import ARMS
+    from support.whole_file_steps import difference, unpadded
+
+    from vllm_parakeet_unified import encoder
+    from vllm_parakeet_unified.model import ParakeetUnifiedOffline
+
+    arm = ARMS[name]
+    core = ParakeetUnifiedOffline.from_nemo(CKPT)
+    core.encoder.to(getattr(torch, arm.encoder_dtype))
+    paths = sorted(Path(CLIPS).glob("*.wav"))[:4]
+    joined = torch.cat([_read(path) for path in paths])
+    audios = [joined[at * 80_000 :][:119_040] for at in range(3)]
+    valid = W.valid_frames(119_040)
+    want = unpadded(core, audios[0])[:valid]
+
+    def measured(files):
+        got = F.encode_files(core, files)[0][:valid]
+        return difference(got, want)[arm.encoder_measure]
+
+    rounding = max(measured(audios), measured(audios[:1]))
+    masks = encoder.encoder_masks
+
+    def every(lengths, *rest):
+        return masks(lengths + 1, *rest)
+
+    def attention(lengths, *rest):
+        return masks(lengths, *rest)[0], masks(lengths + 1, *rest)[1]
+
+    errors = []
+    for wrong in (every, attention):
+        monkeypatch.setattr(encoder, "encoder_masks", wrong)
+        errors.append(measured(audios[:1]))
+    print(f"BOUND {name}: {rounding:.1e} < {arm.encoder_bound:.0e} < {errors}")
+    assert 5 * rounding < arm.encoder_bound < min(errors) / 2
+
+
 def _read(path: Path) -> torch.Tensor:
     soundfile = pytest.importorskip("soundfile")
     samples, rate = soundfile.read(path, dtype="float32")

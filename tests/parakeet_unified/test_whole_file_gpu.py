@@ -11,14 +11,18 @@ batches of different sizes, the fullest batch among them
 * The clips equal NeMo's transcripts, and the longer files the eager arm's.
 * A 300 s and a 600 s file equal the offline model's, one file at a time,
   outside the engine and without padding.
-* Files with the same audio have the same transcript in every batch.
+* One file at each length has the same encoder output in the largest batch, alone
+  and without padding, up to rounding, and files with the same audio the same
+  transcript in every batch, up to near ties.
 * Each step's captured decoder equals the eager decoder on the same frames.
 * Each step's memory is within what core charged at the start.
 
 Needs CUDA, ``PARAKEET_UNIFIED_CKPT``, ``PARAKEET_UNIFIED_CLIPS`` and
 ``PARAKEET_UNIFIED_REF`` (as ``test_offline_parity``). With
 ``PARAKEET_UNIFIED_EVIDENCE`` set, each engine's request, reply and log and the
-label differences are written to that directory. Not a performance figure."""
+label differences are written to that directory. ``PARAKEET_UNIFIED_ENGINE_SECONDS``
+(3600) bounds each engine, whose start compiles 13 encoder frames. Not a
+performance figure."""
 
 from __future__ import annotations
 
@@ -39,6 +43,7 @@ pytestmark = [pytest.mark.gpu, pytest.mark.engine]
 CKPT = os.environ.get("PARAKEET_UNIFIED_CKPT")
 CLIPS = os.environ.get("PARAKEET_UNIFIED_CLIPS")
 REF = os.environ.get("PARAKEET_UNIFIED_REF")
+ENGINE_SECONDS = float(os.environ.get("PARAKEET_UNIFIED_ENGINE_SECONDS") or 3600)
 
 needs = pytest.mark.skipif(
     not (torch.cuda.is_available() and CKPT and CLIPS and REF),
@@ -87,7 +92,9 @@ def served(tmp_path_factory):
     def run(arm: str) -> dict:
         if arm not in replies:
             replies[arm] = run_engine(
-                evidence / f"whole-file-{arm}", request(model_dir, arm)
+                evidence / f"whole-file-{arm}",
+                request(model_dir, arm),
+                timeout=ENGINE_SECONDS,
             )
         reply = replies[arm]
         assert reply["ok"], reply.get("error")
@@ -143,27 +150,28 @@ def test_every_file_equals_its_references(served, offline, arm):
     streams = reply["reads"]["streams"]
     assert set(streams) == {spec["id"] for spec in files()}
     assert {r["finish_reason"] for r in streams.values()} == {"stop"}
-    got, tolerance = labels(reply), ARMS[arm].changed_per_thousand
-    # The clips are too few for a figure in 1,000, so their own allowances and
-    # the total over every file bound the float16 arm.
-    exact = ARMS[arm].encoder_dtype == "float32"
-    problems = {
-        "nemo": checks.transcript_problems(
-            got, nemo(), None if exact else float("inf")
-        ),
-        # Another padding gives the encoder's matrix products other shapes, so
-        # its output is equal to about 1e-6, not bit for bit. The labels are.
-        "offline": checks.transcript_problems(
-            got, offline, None if tolerance is None else float("inf")
-        ),
-        "batch sizes": checks.batch_size_problems(got, checks.same_audio(files())),
+    got = labels(reply)
+    references = {
+        "nemo": nemo(),
+        # Another padding gives the encoder's matrix products other shapes, so its
+        # output is equal up to rounding, not bit for bit.
+        "offline": offline,
+        "batch sizes": checks.batch_size_references(got, checks.same_audio(files())),
+    }
+    tolerance: dict[str, dict] = {
+        # The clips are too few for a figure in 1,000. "eager" counts them too.
+        "nemo": {"exact": ARMS[arm].encoder_dtype == "float32"},
     }
     if arm != "eager":
-        problems["eager"] = checks.transcript_problems(
-            got, labels(served("eager")), tolerance
-        )
+        references["eager"] = labels(served("eager"))
+        tolerance["eager"] = {"changed_per_thousand": checks.CHANGED_PER_THOUSAND}
+    problems = {
+        name: checks.transcript_problems(got, want, **tolerance.get(name, {}))
+        for name, want in references.items()
+    }
+    changes = {name: checks.differences(got, w) for name, w in references.items()}
     (served.evidence / f"whole-file-{arm}-transcripts.json").write_text(
-        json.dumps(problems)
+        json.dumps({"problems": problems, "differences": changes})
     )
     assert not any(problems.values()), problems
 
@@ -183,6 +191,7 @@ def test_every_step_was_charged_compiled_and_decoded_as_eager(served, arm):
         "steps": checks.step_problems(report, expected),
         "compilation": checks.compile_problems(report, ARMS[arm]),
         "decoder": checks.decoder_problems(report, ARMS[arm]),
+        "encoder": checks.encoder_problems(report, ARMS[arm]),
         "memory": checks.memory_problems(report, ARMS[arm]),
     }
     (served.evidence / f"whole-file-{arm}-steps.json").write_text(

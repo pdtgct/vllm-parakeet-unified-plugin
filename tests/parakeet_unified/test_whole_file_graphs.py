@@ -7,6 +7,7 @@ CUDA graphs."""
 from __future__ import annotations
 
 import contextlib
+from types import SimpleNamespace
 
 import pytest
 
@@ -208,6 +209,25 @@ class _LoopDriver(live.CudaGraphDriver):
         self.replays += 1
         while bool(self.decoder().unfinished()):
             self.decoder().trip()
+
+
+@pytest.mark.parametrize(
+    ("dtype", "words"), [("float32", "allowed"), ("float16", "forbidden")]
+)
+def test_the_capture_logs_the_numerics(monkeypatch, dtype, words):
+    """The end of the live mode's line, which a deployment's check can read."""
+    lines = []
+    monkeypatch.setattr(G.logger, "info", lambda text, *args: lines.append(text % args))
+    # A stand-in: monkeypatch cannot restore PyTorch's own setting.
+    flags = SimpleNamespace(allow_fp16_reduced_precision_reduction=True)
+    monkeypatch.setattr(torch.backends.cuda, "matmul", flags)
+    core = _model()
+    core.encoder.to(getattr(torch, dtype))
+    graphs = _graphs(core)
+    graphs.allocate(CPU)
+    graphs.capture(None, None, profile_only=False)
+    (line,) = [line for line in lines if "serving capture of" in line]
+    assert line.endswith(f"; encoder {dtype}, fp16 reductions {words}"), line
 
 
 def test_a_failed_while_node_names_the_remedies(core, monkeypatch):

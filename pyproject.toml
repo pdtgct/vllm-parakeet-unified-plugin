@@ -15,14 +15,15 @@ authors = [{name = "Pete Tanski"}]
 # is the deployment's, not a declared dependency. A direct git reference cannot
 # be uploaded to PyPI: it would change before any PyPI release.
 dependencies = [
-    "vllm-nemotron-asr-streaming @ git+https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin.git@a847dc12ca67bec5c4fa8248519bf13ff287e83d",
+    "vllm-nemotron-asr-streaming @ git+https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin.git@7ed1a634c2b4056e1ab6f78c2cabc91f471d181b",
 ]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "soundfile"]
 
-# The frontend this plugin is tested with, vllm-riva-frontend v0.5.0rc2, by the
-# full commit of its release tag. The session-entry tests use it; it is not a
+# The frontend this plugin is tested with, by its full commit. It is later than
+# v0.5.0rc2, which users install for the live mode: it also loads on a server
+# that takes files only. The session-entry and whole-file tests use it; it is not a
 # dependency of the package, and a dependency group stays out of the built
 # metadata. soundfile writes and reads the tests' clips. The suite's other
 # third-party imports (torch, numpy, safetensors, tokenizers, sentencepiece,
@@ -31,7 +32,7 @@ test = ["pytest>=8", "soundfile"]
 test = [
     "pytest>=8",
     "soundfile",
-    "vllm-riva-frontend @ git+https://github.com/pdtgct/vllm-riva-frontend.git@1f7a89a87dddef521c83a50e36fd95c755414109",
+    "vllm-riva-frontend @ git+https://github.com/pdtgct/vllm-riva-frontend.git@3bb8b64d707baebc1195d9b92f381ee0ba6610d2",
 ]
 
 [project.entry-points."vllm.general_plugins"]

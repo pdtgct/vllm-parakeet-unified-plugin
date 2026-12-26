@@ -27,6 +27,7 @@ from vllm_nemotron_asr_streaming.nemotron_asr import graph_memory
 from vllm_parakeet_unified.compiled_encoder import (
     CompiledEncoder,
     disable_tf32,
+    dtype_name,
     forbid_fp16_reductions,
 )
 from vllm_parakeet_unified.graphs import (
@@ -319,12 +320,17 @@ class WholeFileGraphs:
                     logger, "Parakeet Unified whole-file graph", charged
                 )
         logger.info(
-            "Parakeet Unified whole files: %s of the decoder's graph (%s) retained %s",
+            "Parakeet Unified whole files: %s of the decoder's graph (%s) retained "
+            "%s; encoder %s, fp16 reductions %s",
             self._captured,
             "repeated on the device"
             if self._loops
             else f"{SLICE_TRIPS} trips a replay",
             graph_memory.format_bytes(total),
+            dtype_name(self.core.encoder.dtype),
+            "allowed"
+            if torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction
+            else "forbidden",
         )
 
     def _release(self) -> None:

@@ -10,6 +10,7 @@ distributions are not installed (``pip install -e .``)."""
 from __future__ import annotations
 
 import logging
+import re
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
@@ -81,15 +82,21 @@ def test_the_pin_equals_the_dependency_commit():
     )
 
 
-def test_the_readme_names_the_pinned_frontend_commit():
+def test_the_documents_install_one_frontend_commit():
+    """The README's table, its install command and the quick start's name the
+    same frontend release. The tests' frontend can be a later commit."""
+    readme = (ROOT / "README.md").read_text()
+    quickstart = (ROOT / "docs" / "quickstart.md").read_text()
+    install = r'pip install "git\+\S+/vllm-riva-frontend\.git@([0-9a-f]{40})"'
+    (commit,) = re.findall(install, readme)
+    assert re.findall(install, quickstart) == [commit]
+    assert f"commit `{commit}`" in readme
     (frontend,) = [
         d
         for d in PYPROJECT["dependency-groups"]["test"]
         if d.startswith("vllm-riva-frontend ")
     ]
-    reference = frontend.split(" @ ", 1)[1]
-    readme = (ROOT / "README.md").read_text()
-    assert f'pip install "{reference}"' in readme
+    assert re.fullmatch(r"[0-9a-f]{40}", frontend.rsplit("@", 1)[1])
 
 
 # ------------------------------------------------------------ registration

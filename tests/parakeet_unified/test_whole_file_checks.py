@@ -5,6 +5,7 @@ it is there for. ``test_whole_file_gpu`` applies them to the GPU's engines."""
 from __future__ import annotations
 
 import copy
+import math
 from unittest import mock
 
 import pytest
@@ -99,6 +100,9 @@ def test_core_accepts_the_settings(tmp_path_factory, monkeypatch, arm):
 # ------------------------------------------------------------- transcripts
 
 
+TOTAL = {"changed_per_thousand": 2}
+
+
 def _labels(count, start=0):
     return [(start + 7 * n) % 1000 + 1 for n in range(count)]
 
@@ -115,13 +119,14 @@ def _changed(names, count=1):
 
 
 def test_a_sound_run_has_no_transcript_problem():
-    for tolerance in (None, 2):
-        assert checks.transcript_problems(REFERENCE, REFERENCE, tolerance) == []
+    for tolerance in ({}, TOTAL, {"exact": True}):
+        assert checks.transcript_problems(REFERENCE, REFERENCE, **tolerance) == []
     # 3,020 labels: six may differ.
-    assert checks.transcript_problems(_changed(["f1", "f2"], 2), REFERENCE, 2) == []
+    got = _changed(["f1", "f2"], 2)
+    assert checks.transcript_problems(got, REFERENCE, **TOTAL) == []
 
 
-@pytest.mark.parametrize("tolerance", [None, 2, float("inf")])
+@pytest.mark.parametrize("tolerance", [{}, TOTAL, {"exact": True}])
 @pytest.mark.parametrize("lost", ["empty", "absent"])
 def test_a_lost_transcript_fails_whatever_the_tolerance(tolerance, lost):
     got = dict(REFERENCE)
@@ -129,7 +134,7 @@ def test_a_lost_transcript_fails_whatever_the_tolerance(tolerance, lost):
         got["short"] = []
     else:
         del got["short"]
-    (problem, *_) = checks.transcript_problems(got, REFERENCE, tolerance)
+    (problem, *_) = checks.transcript_problems(got, REFERENCE, **tolerance)
     assert problem == "short: no transcript, the reference has 20"
 
 
@@ -137,39 +142,67 @@ def test_a_file_beyond_its_own_allowance_fails_within_the_total():
     # 20 of 20,020 labels is 1 in 1,000.
     want = {"long": _labels(20_000), "short": _labels(20)}
     got = {**want, "short": [label + 5000 for label in want["short"]]}
-    assert checks.transcript_problems(got, want, 2) == [
+    assert checks.transcript_problems(got, want, **TOTAL) == [
         "short: 20 of 20 labels differ, more than 2"
     ]
     got["short"] = want["short"][:15]
-    assert checks.transcript_problems(got, want, 2) == [
+    assert checks.transcript_problems(got, want, **TOTAL) == [
         "short: 5 of 20 labels differ, more than 2"
     ]
 
 
 def test_the_total_fails_with_every_file_within_its_allowance():
     got = _changed([f"f{n}" for n in range(7)])
-    assert checks.transcript_problems(got, REFERENCE, 2) == [
+    assert checks.transcript_problems(got, REFERENCE, **TOTAL) == [
         "7 of 3020 labels differ, more than 2 in 1,000"
     ]
+    assert checks.transcript_problems(got, REFERENCE) == []
 
 
 def test_one_label_fails_where_none_may_differ():
-    problems = checks.transcript_problems(_changed(["f3"]), REFERENCE, None)
-    assert problems[0] == "f3: 1 of 100 labels differ, more than 0"
+    problems = checks.transcript_problems(_changed(["f3"]), REFERENCE, exact=True)
+    assert problems == ["f3: 1 of 100 labels differ, more than 0"]
 
 
 def test_a_reference_without_labels_is_no_reference():
-    assert checks.transcript_problems({"a": []}, {"a": []}, 2) == [
+    assert checks.transcript_problems({"a": []}, {"a": []}) == [
         "a: the reference has no label"
     ]
 
 
-def test_another_batch_size_may_change_no_label():
-    got = {"a": [1, 2, 3], "b": [1, 2, 3], "c": [1, 2, 4]}
-    assert checks.batch_size_problems(got, [["a", "b"]]) == []
-    assert checks.batch_size_problems(got, [["a", "b", "c"]]) == [
-        "c: 1 labels differ from a, which has the same audio"
+def test_another_batch_size_may_change_a_near_tie_and_no_more():
+    first = _labels(20)
+    tie, wrong = list(first), list(first)
+    tie[4:6] = [5001, 5002]
+    wrong[4:7] = [5001, 5002, 5003]
+    got = {"a": first, "b": tie, "c": wrong, "d": []}
+    references = checks.batch_size_references(got, [["a", "b", "c", "d"]])
+    assert references == {"b": first, "c": first, "d": first}
+    assert checks.transcript_problems(got, references) == [
+        "c: 3 of 20 labels differ, more than 2",
+        "d: no transcript, the reference has 20",
     ]
+
+
+def test_a_near_tie_that_returns_is_recorded_alike():
+    clip = _labels(30)
+    want = {"long": clip * 3, "same": clip, "lost": clip[:2]}
+    changed = [*clip[:9], 5001, *clip[10:]]
+    got = {"long": [*changed, *clip, *changed], "same": clip}
+    found = checks.differences(got, want)
+    assert set(found) == {"long", "lost"}
+    first, second = found["long"]
+    assert (first.pop("at"), second.pop("at")) == (9, 69)
+    assert (
+        first
+        == second
+        == {
+            "after": clip[6:9],
+            "want": [clip[9]],
+            "got": [5001],
+        }
+    )
+    assert found["lost"] == [{"at": 0, "after": [], "want": clip[:2], "got": []}]
 
 
 @pytest.mark.parametrize(
@@ -189,8 +222,10 @@ def _report(arm):
 
     graphed = not arm.enforce_eager
     steps = [
-        {"batches": copy.deepcopy(step), "peak_bytes": 6 << 30} for step in _expected()
+        {"batches": copy.deepcopy(step), "peak_bytes": 6 << 30, "outside_bytes": 0}
+        for step in _expected()
     ]
+    sound = {"worst": 1e-5, "at": 48, "last": 1e-6, "file": 1e-6}
     return {
         "torch": "2.14.0+cu130",
         "arm": ARM_COMPILED if graphed else None,
@@ -218,6 +253,16 @@ def _report(arm):
         }
         if graphed
         else None,
+        "encoder": [
+            {
+                "bucket": bucket,
+                "rows": max(n for step in _expected() for b, n in step if b == bucket),
+                "batch and alone": dict(sound),
+                "batch and unpadded": dict(sound),
+                "alone and unpadded": dict(sound),
+            }
+            for bucket in W.BUCKETS
+        ],
         "tf32": {"NVIDIA_TF32_OVERRIDE": "0", "matmul_allow_tf32": False},
     }
 
@@ -227,6 +272,7 @@ def _problems(report, arm):
         *checks.step_problems(report, _expected()),
         *checks.compile_problems(report, arm),
         *checks.decoder_problems(report, arm),
+        *checks.encoder_problems(report, arm),
         *checks.memory_problems(report, arm),
     ]
 
@@ -282,6 +328,26 @@ def _no_peak(report):
     report["steps"][2]["peak_bytes"] = None
 
 
+def _taken_outside_pytorch(report):
+    report["steps"][3]["outside_bytes"] = 512 << 20
+
+
+def _an_encoder_difference(report):
+    report["encoder"][6]["alone and unpadded"].update(worst=9e-2, last=9e-2)
+
+
+def _a_value_that_is_not_a_number(report):
+    report["encoder"][2]["batch and alone"].update(worst=math.nan, last=math.nan)
+
+
+def _an_uncompared_length(report):
+    del report["encoder"][3]
+
+
+def _a_smaller_batch_compared(report):
+    report["encoder"][5]["rows"] = 3
+
+
 def _no_charge(report):
     report["core"] = dict.fromkeys(report["core"], 0)
 
@@ -313,6 +379,11 @@ def _tf32(report):
         (_a_step_above_the_charge, "step 2 used"),
         (_no_peak, "no figures"),
         (_no_charge, "no figures"),
+        (_taken_outside_pytorch, "536870912 bytes were taken outside PyTorch"),
+        (_an_encoder_difference, "alone and unpadded at 7501: the .* 9.00e-02"),
+        (_a_value_that_is_not_a_number, "batch and alone at 376: .* nan"),
+        (_an_uncompared_length, "batch and alone at 751 were not compared"),
+        (_a_smaller_batch_compared, "no file of the largest batch at 3751"),
         (_an_uncompiled_length, "frames is"),
         (_wrong_dtype, "encoder_dtype is"),
         (_tf32, "TF32 is not off"),
@@ -348,8 +419,8 @@ def test_memory_that_core_did_not_charge_is_found():
 # ------------------------------------------------------- the decoder's check
 
 
-def _worker(core, *, captured):
-    """A worker whose steps are recorded and whose model decodes on the CPU."""
+def _worker(core, *, captured, steps=None):
+    """A worker whose steps are recorded and whose model runs on the CPU."""
     from types import SimpleNamespace
 
     from parakeet_unified.test_whole_file_graphs import _audios, _graphs
@@ -362,8 +433,8 @@ def _worker(core, *, captured):
     if captured:
         graphs.capture(None, None, profile_only=False)
 
-    def decode_step(audios):
-        frames, offsets = F.pack(F.encode_files(core, audios))
+    def decode_step(encoded, audios):
+        frames, offsets = F.pack(encoded)
         lengths = [W.valid_frames(int(a.shape[0])) for a in audios]
         return graphs.decode(frames, torch.tensor(offsets), torch.tensor(lengths))
 
@@ -372,13 +443,12 @@ def _worker(core, *, captured):
         _graphs=graphs,
         _run_files=None,
         _decode_step=decode_step,
-        embed_multimodal=lambda audio: audio,
+        embed_multimodal=lambda audio: F.encode_files(core, audio),
     )
     worker = SimpleNamespace(model=model)
     whole_file_steps.install(worker)
-    for audios in (_audios(), _audios()[2:4]):
-        model.embed_multimodal(audio=audios)
-        model._decode_step(audios)
+    for audios in steps or (_audios(), _audios()[2:4]):
+        model._decode_step(model.embed_multimodal(audio=audios), audios)
     return worker
 
 
@@ -388,6 +458,7 @@ def core(monkeypatch):
 
     monkeypatch.setattr(whole_file_steps, "STEPS", [])
     monkeypatch.setattr(whole_file_steps, "DECODED", [])
+    monkeypatch.setattr(whole_file_steps, "ENCODED", [])
     core = _model()
     with torch.no_grad():
         core.joint.joint_net[-1].weight.mul_(3.0)
@@ -439,3 +510,118 @@ def test_a_captured_decoder_that_differs_is_found(core, monkeypatch):
 def test_an_eager_decoder_has_nothing_to_compare(core):
     worker = _worker(core, captured=False)
     assert whole_file_steps.report(worker)["decoder"] is None
+
+
+# ------------------------------------------------------- the encoder's check
+
+
+@pytest.fixture
+def ten_seconds():
+    """A 10 s file, which ends one frame before its bucket does, in a batch of
+    three and alone."""
+    generator = torch.Generator().manual_seed(7)
+    audios = [torch.randn(160_000, generator=generator) * 0.1 for _ in range(3)]
+    return audios, audios[:1]
+
+
+def _encoder_problems(worker):
+    """The gate's problems at the length that ran."""
+    report = {
+        "steps": whole_file_steps.STEPS,
+        "encoder": whole_file_steps.check_encoder(worker),
+    }
+    found = checks.encoder_problems(report, ARMS["eager"])
+    return [problem for problem in found if " at 126" in problem]
+
+
+def test_padding_and_batching_change_the_encoder_output_by_rounding(core, ten_seconds):
+    worker = _worker(core, captured=False, steps=ten_seconds)
+    (record,) = whole_file_steps.check_encoder(worker)
+    assert (record["bucket"], record["rows"]) == (126, 3)
+    assert record["batch and unpadded"]["worst"] < 1e-4
+    assert _encoder_problems(worker) == []
+
+
+def test_a_mask_one_frame_too_long_is_found(core, ten_seconds, monkeypatch):
+    """Every row reads the padded frame at its bucket's end, in a batch and alone
+    alike, so only the unpadded output shows it. ``test_whole_file_parity`` has
+    the float16 bound, which holds for the real checkpoint."""
+    from vllm_parakeet_unified import encoder
+
+    masks = encoder.encoder_masks
+    monkeypatch.setattr(
+        encoder, "encoder_masks", lambda valid, *rest: masks(valid + 1, *rest)
+    )
+    problems = _encoder_problems(_worker(core, captured=False, steps=ten_seconds))
+    assert [p.split(" at ")[0] for p in problems] == [
+        "batch and unpadded",
+        "alone and unpadded",
+    ]
+
+
+def test_a_row_that_reads_its_batch_is_found(core, ten_seconds, monkeypatch):
+    encode = type(core.encoder).forward
+
+    def mixed(self, features, valid):
+        encoded, frames = encode(self, features, valid)
+        return encoded + 0.05 * (encoded.mean(0, keepdim=True) - encoded), frames
+
+    monkeypatch.setattr(type(core.encoder), "forward", mixed)
+    problems = _encoder_problems(_worker(core, captured=False, steps=ten_seconds))
+    assert [p.split(" at ")[0] for p in problems] == [
+        "batch and alone",
+        "batch and unpadded",
+    ]
+
+
+# -------------------------------------------------- memory outside PyTorch
+
+
+@pytest.mark.parametrize("taken", [0, 512 << 20])
+def test_memory_taken_outside_pytorch_during_a_step_is_recorded(monkeypatch, taken):
+    """The driver's free memory falls in the second step, and PyTorch holds no
+    more than before."""
+    from types import SimpleNamespace
+
+    cuda = {"free": 40 << 30, "reserved": 4 << 30}
+    for name, value in {
+        "synchronize": lambda device: None,
+        "empty_cache": lambda: None,
+        "reset_peak_memory_stats": lambda device: None,
+        "memory_allocated": lambda device: 3 << 30,
+        "max_memory_allocated": lambda device: 9 << 30,
+        "memory_reserved": lambda device: cuda["reserved"],
+        "mem_get_info": lambda device: (cuda["free"], 48 << 30),
+    }.items():
+        monkeypatch.setattr(torch.cuda, name, value)
+    for name in ("STEPS", "DECODED", "ENCODED"):
+        monkeypatch.setattr(whole_file_steps, name, [])
+    parameter = SimpleNamespace(device=torch.device("cuda"))
+
+    def decode_step(step):
+        # PyTorch's own growth is not outside it.
+        cuda["free"] -= 1 << 30
+        cuda["reserved"] += 1 << 30
+        if step == 1:
+            cuda["free"] -= taken
+
+    model = SimpleNamespace(
+        core=SimpleNamespace(parameters=lambda: iter([parameter])),
+        _graphs=SimpleNamespace(decode=None),
+        _run_files=None,
+        _decode_step=decode_step,
+        embed_multimodal=lambda audio: audio,
+    )
+    snapshot = SimpleNamespace(free_memory=44 << 30)
+    whole_file_steps.install(SimpleNamespace(model=model, init_snapshot=snapshot))
+    for step in range(3):
+        model.embed_multimodal(audio=[torch.zeros(16_000)])
+        model._decode_step(step)
+    recorded = [step["outside_bytes"] for step in whole_file_steps.STEPS]
+    assert recorded == [0, taken, taken]
+    arm = ARMS["compiled"]
+    report = _report(arm)
+    report["idle_bytes"] = model._idle_bytes
+    report["steps"] = whole_file_steps.STEPS
+    problems = checks.memory_problems(report, arm)
+    assert len(problems) == (2 if taken else 0), problems
