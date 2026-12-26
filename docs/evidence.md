@@ -179,7 +179,8 @@ Nemotron plugin at `a847dc1`. The limits and the search were fixed before the ru
   LibriSpeech test-clean utterance in 80 ms packets at real-time pace, and a new stream replaces each one that
   ends. The utterances average 7.5 to 8.2 s.
 - **Final latency:** from the client's final commit, sent 80 ms after the last packet, to the final transcript. It
-  is counted for streams that started at least 15 s into a pass and ended while every lane was still in use.
+  is counted for each stream that started at least 15 s into a pass and sent its final commit at least 2 s before
+  the pass's last stream started, however late its transcript arrived. The one-stream pass counts all 12 streams.
 - **A count is within the limits** when 95% of the final latencies are at most 560 ms (one chunk) and 99% at most
   1,120 ms, every stream returns a transcript, no request is preempted, and the word error rate stays within 0.5
   points of the 64-stream pass's, which ran first.
@@ -193,12 +194,13 @@ Nemotron plugin at `a847dc1`. The limits and the search were fixed before the ru
 | 48 | first | 404 | 362 | 629 | 758 | no |
 | 64 | first | 549 | 636 | 867 | 981 | no |
 
-- **Capacity:** 40 streams, the highest multiple of 8 within the limits. A second, newly started server on the same
-  GPU confirmed it.
+- **Capacity:** 40 streams, the highest count within the limits in a bisection over multiples of 8, which tested 32,
+  40, 48 and 64. A second, newly started server on the same GPU confirmed it.
 - **Accuracy under load:** each utterance had the same transcript at every number of streams. The word error rate
   was 1.80% over the 768 utterances of the largest pass, with the LibriSpeech text normalization.
-- **Step time:** the median engine step took 51 ms with one row, 162 ms with 16 and 336 ms with 40. A linear fit
-  gives 41 ms plus 7.4 ms for each row.
+- **Step time:** the engine captures its graphs at fixed row counts and pads a step to the next one. On the first
+  server the median logged step time was 51 ms at size 1, 162 ms at 16 and 336 ms at 40, about 41 + 7.4 × size ms.
+  The logged time includes the host's gaps between steps.
 - **Algorithmic latency** comes on top for text during a stream: the first call needs 1,120 ms of audio, and each
   later call waits for its 560 ms chunk and 560 ms of right context.
 
