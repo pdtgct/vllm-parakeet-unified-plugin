@@ -1,6 +1,6 @@
 # Quick start
 
-This page installs `vllm-parakeet-unified` v0.1.0rc1, converts the published
+This page installs `vllm-parakeet-unified` v0.1.0rc2, converts the published
 [`nvidia/parakeet-unified-en-0.6b`](https://huggingface.co/nvidia/parakeet-unified-en-0.6b) checkpoint,
 serves it from one `vllm serve` process, and streams a WAV file to it. The first five steps use vLLM's own
 `/v1/realtime` WebSocket. The last, optional, step adds the Riva endpoints.
@@ -38,7 +38,7 @@ VLLM_PRECOMPILED_WHEEL_VARIANT=cu132 \
     pip install -e .
 cd ..
 
-pip install "git+https://github.com/pdtgct/vllm-parakeet-unified-plugin.git@v0.1.0rc1"
+pip install "git+https://github.com/pdtgct/vllm-parakeet-unified-plugin.git@v0.1.0rc2"
 ```
 
 The last command also installs the
@@ -67,14 +67,13 @@ vllm serve ./parakeet-unified-converted \
     --config-format parakeet_unified \
     --tokenizer-mode parakeet_unified \
     --max-model-len 2048 \
-    --max-num-seqs 4
+    --max-num-seqs 128
 ```
 
 `--max-num-seqs` limits how many streams the server runs at once. Always set it: vLLM's own default is above
-the highest value the compiled encoder accepts on some GPUs. **In v0.1.0rc1, a server fails to start if an
-earlier one on the same machine used a lower value**, because PyTorch's compile cache keeps the earlier limit:
-the error is a `ConstraintViolationError`. When you raise the value, also set `TORCH_COMPILE_CACHE_KEY_TAG` to
-a new value, such as `rows-64`.
+the highest value the compiled encoder accepts on some GPUs. It is not the number of streams that keep up in real
+time: one A40 kept up with 40 ([evidence](evidence.md#latency-and-capacity-on-an-a40)). A lower value starts with
+less GPU memory for graphs.
 
 At startup the server compiles the encoder and captures CUDA graphs.
 
@@ -181,7 +180,7 @@ vllm serve ./parakeet-unified-converted \
     --config-format parakeet_unified \
     --tokenizer-mode parakeet_unified \
     --max-model-len 2048 \
-    --max-num-seqs 4 \
+    --max-num-seqs 128 \
     --shutdown-timeout 60 \
     --endpoint-plugin-drain-timeout 50 \
     --additional-config '{"riva_frontend": {"grpc_bind": "127.0.0.1:50051"}}'
@@ -222,7 +221,7 @@ The conversion command and both serve commands ran on one A40. Three short clips
 environment, so step 1's vLLM build commands and the two client commands on this page have not been run as
 written.
 
-With `--max-num-seqs 128`, a later commit served 40 real-time streams over `/v1/realtime` on one A40, with 95% of
+With step 3's options, an earlier commit served 40 real-time streams over `/v1/realtime` on one A40, with 95% of
 final transcripts within 560 ms ([evidence](evidence.md#latency-and-capacity-on-an-a40)).
 
 The other Riva endpoints, among them the file route, have not been run with this model on a GPU, and no test
