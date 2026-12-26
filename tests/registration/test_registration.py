@@ -174,6 +174,19 @@ def test_core_loads_the_installed_entry_points(tmp_path, order, plugins, expecte
     assert out["state"] == expected
 
 
+def test_importing_the_package_places_its_logger_under_vllm():
+    """Core's logging configuration attaches its handler to ``vllm`` alone. The
+    import places the logger without importing vLLM."""
+    out = run_child(
+        "import json, logging, sys\n"
+        "import vllm_parakeet_unified\n"
+        "logger = logging.getLogger('vllm_parakeet_unified')\n"
+        "print(json.dumps({'parent': logger.parent.name,\n"
+        "                  'vllm': 'vllm' in sys.modules}))\n"
+    )
+    assert out == {"parent": "vllm", "vllm": False}
+
+
 # ------------------------------------------------------------- the parser
 
 

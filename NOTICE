@@ -1,5 +1,5 @@
 vllm-parakeet-unified
-Copyright contributors to the vLLM project and to this repository.
+Copyright contributors to this repository.
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
@@ -9,9 +9,14 @@ This package began as the subpackage vllm_nemotron_asr_streaming/parakeet_unifie
 of https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin (main at commit
 c201f1737fb24b7ca57630f573abcc483d80f0f0). Its history was filtered from that
 repository's, with commit messages, authors and dates kept; pull request numbers
-in merge messages refer to that repository. The modules are written in this
-project; they use classes of the Nemotron streaming plugin, which this package
-depends on and does not vendor.
+in merge messages refer to that repository. This package depends on the Nemotron
+streaming plugin and does not vendor it.
+
+vllm_parakeet_unified/serving_model.py and vllm_parakeet_unified/graphs.py
+contain passages adapted from that plugin's
+vllm_nemotron_asr_streaming/nemotron_asr/nemotron_asr.py, which is derived from
+a model in a fork of vLLM (Apache-2.0, "Copyright contributors to the vLLM
+project").
 
 The files under tests/support/ headed "Copied from
 vllm-nemotron-asr-streaming-plugin c201f17" are trimmed copies of that

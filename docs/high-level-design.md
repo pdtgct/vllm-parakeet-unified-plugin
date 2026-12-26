@@ -172,7 +172,6 @@ an endpoint window or a forced end of utterance, and a transcript closes when it
 - Core's `POST /v1/audio/transcriptions` is refused. Whole files go through the frontend's file route,
   as buffered streams.
 - No latency or capacity measurement exists yet.
-- The frontend's session conformance suite has not been run for this plugin's factory.
 
 [docs/evidence.md](evidence.md) states what has been checked and on which code.
 

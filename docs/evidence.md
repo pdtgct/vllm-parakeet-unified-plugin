@@ -1,11 +1,17 @@
 # Evidence
 
-**No GPU test has run on this package.** Every record below was measured before this package was split
+**No GPU test has run on this package.** Every record below, except the
+[session conformance check](#session-conformance-on-cpu), was measured before this package was split
 from the
 [Nemotron streaming plugin](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin), where the
 code was the subpackage `vllm_nemotron_asr_streaming/parakeet_unified/`. Commits named here are that
 repository's. The split changed imports, registration names and the path that selects the session factory
 and the graphs; it did not change the numerical modules or the graph code.
+
+The A40 results are published in the descriptions of that repository's pull requests:
+[31](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin/pull/31) for eager serving at
+`3130eef3` and [32](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin/pull/32) for the CUDA
+graphs at `271ab0b0`. The run logs are not public.
 
 No record is a latency or capacity measurement. The check IDs are defined in the
 [specs](intent/parakeet-unified/parakeet-unified-specs.md).
@@ -70,8 +76,11 @@ One functional run on 2026-12-25 of `tests/parakeet_unified/test_serving_gpu.py`
 - Three clips with references at `(70, 7, 7)` and `(70, 13, 13)`: together, each alone at both
   geometries, four full-window streams at once, and one clip on core's realtime path. The realtime
   test uses core's realtime serving code in process, not a WebSocket.
-- Result: passed. Every stream's per-call token IDs equal the references, and the realtime text equals
-  their decoded text. Of 59 recorded steps, 2 held rows of both geometries and 11 held 4 full-window
+- Result: passed. The 13 streams with a reference (the clips together, alone, and four at once at
+  `(70, 13, 13)`) have the reference's token IDs for every call. The realtime stream's token IDs equal
+  the reference's, and its text equals their decoded text. The four full-window streams repeat a clip
+  eight times and have no reference: the test checks that every call and the stream end with `stop`,
+  and uses them for the memory check. Of 59 recorded steps, 2 held rows of both geometries and 11 held 4 full-window
   rows at `(70, 13, 13)`. The profiling call peaked at 200.7 MiB and the largest step at 198.7 MiB.
 
 ## CUDA graphs on an A40
@@ -82,9 +91,11 @@ One functional run on 2026-12-26 (UTC) of `tests/parakeet_unified/test_graphs_gp
 - Three engines captured `(70, 7, 7)`, `(70, 13, 13)` and `(70, 7, 13)` at capture sizes 1, 2 and 4:
   12 cells with the 3 commit cells.
 - Result: 4 passed, none skipped.
-- **OR-9c.** In `compiled-graphed` and in `eager-graphed`, every stream's per-call token IDs equal the
-  references. Each engine ran 109 steps with no eager step at a captured geometry. A stream at the
-  uncaptured `(70, 1, 1)` ran 40 group calls eagerly. The stream that changed geometry failed on its
+- **OR-9c.** In `compiled-graphed` and in `eager-graphed`, every stream with a reference has the
+  reference's token IDs: per call for the file streams, in total for the realtime stream. The four
+  full-window streams and the stream at the uncaptured `(70, 1, 1)` have no reference; the test checks
+  that they end with `stop`. Each engine ran 109 steps with no eager step at a captured geometry. The
+  stream at `(70, 1, 1)` ran 40 group calls eagerly. The stream that changed geometry failed on its
   second call with the geometry status and on its third, already launched, with the stream-failed
   status. Block 0 of all six pools was unchanged.
 - **OR-9d.** Over five replay steps the largest floating-point difference was 0.0 for `eager-graphed`
@@ -107,10 +118,22 @@ what the serving graphs need. The CUDA driver keeps graph memory after the graph
 reuses it. That was measured directly for the Nemotron model and is inferred here from the three
 readings.
 
+## Session conformance on CPU
+
+The exception to the statement at the top: this check ran on this package, on 2026-12-26, on CPU. It ran
+the conformance suite of `vllm-riva-frontend` v0.5.0rc2 against the factory that
+`create_session_factory` returns, on a stand-in engine, at `(70, 1, 1)` and at `(70, 7, 7)`. At each
+geometry 70 cases passed and 16 were skipped, because their tests need endpointing, which this model
+does not declare. The adapter was the Nemotron plugin's, changed to build this factory and to use this
+model's input width, call size and locale. It is not in this repository, so the suite here does not repeat
+the check.
+
 ## Not measured
 
 - Any GPU test of this package after the split.
 - Latency and capacity.
-- The Riva endpoints with this model, on any device, beyond the CPU test that the frontend accepts this
-  plugin's session factory. The frontend's session conformance suite has not been run for it.
+- The Riva endpoints with this model, on any device. On CPU, the frontend accepts this plugin's session
+  factory, and the factory passes the frontend's session conformance suite as described
+  [below](#session-conformance-on-cpu).
+- `vllm serve` with this model, and core's `/v1/realtime` over a WebSocket.
 - Precisions other than float32, GPUs other than the A40, and more than four rows in a step on a GPU.

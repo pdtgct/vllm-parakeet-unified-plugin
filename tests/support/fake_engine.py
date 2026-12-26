@@ -4,28 +4,28 @@
 """An in-process double of the target core's persistent-state stream.
 
 It models what the ``session`` design states about the target core
-(``pdtgct/vllm`` at ``9503e3b878``): ``AsyncLLM.generate(input_generator,
+(``pdtgct/vllm`` at ``fab1cba836``): ``AsyncLLM.generate(input_generator,
 sampling_params, request_id)`` on an engine client whose ``persistent_state``
 is ``True``. Line references are to that core: ``AL``
 ``vllm/v1/engine/async_llm.py``, ``OP`` ``vllm/v1/engine/output_processor.py``.
 
-* **Validation and admission before the first read** (AL 670-870): refused
+* **Validation and admission before the first read** (AL 678-923): refused
   sampling parameters raise ``VLLMValidationError``; a dead engine raises
   ``EngineDeadError``; ``check_admission`` raises ``EngineFaultedError``,
   ``QueueOverflowError`` or ``MaxQueuedTokensError`` before the stream is
   registered; then the stream is registered and core's admission call runs.
   If that call raises (or is cancelled) the admission awaits a compensating
-  abort and re-raises (AL 856-864); a refusal raises
+  abort and re-raises (AL 900-908); a refusal raises
   ``StreamAdmissionError(reason)``. Only then does core's input task start
   reading the input generator.
 * **Read-ahead.** The input task advances the generator only with a credit in
   hand, up to ``credits`` (``max_pending_stream_inputs``, default 8); a credit
-  returns when the consumer takes a turn end (AL 114-126, OP 115-173).
+  returns when the consumer takes a turn end (AL 115-127, OP 115-213).
 * **Outputs.** A turn end is an output with ``finished=False`` whose completion
   has a finish reason; a terminal output has ``finished=True``. Core frees a
   stream's slot before it publishes a terminal output, and an error discards
-  undelivered outputs (OP 140-142).
-* **``generate()``'s handlers** (AL 1001-1052): cancellation awaits the abort
+  undelivered outputs (OP 169-181).
+* **``generate()``'s handlers** (AL 1054-1105): cancellation awaits the abort
   send, then re-raises; ``EngineDeadError`` re-raises without an abort; a
   request error (``VLLMClientError``, ``GracefulHTTPError``,
   ``GenerationError``) awaits the abort when the stream was registered, then
@@ -82,9 +82,7 @@ DEFAULT_VALUE = (0.5, 0.0)
 CONTROL_VALUE = (0.0, -1.0)
 
 #: The label count a fake engine and a fake served configuration use when a
-#: test does not name one. The session tests run once per layout (see
-#: ``tests/session/conftest.py``) so a session that hard-codes the card's or
-#: the default fixture's control-token IDs fails under the other layout.
+#: test does not name one.
 DEFAULT_BLANK = BLANK
 
 
@@ -210,7 +208,7 @@ class GenerateCall:
 
 
 class _InputStreamError(Exception):
-    """Core's ``InputStreamError`` (AL 129-138): wraps an exception from the
+    """Core's ``InputStreamError`` (AL 130-139): wraps an exception from the
     input task so ``generate()`` raises its cause."""
 
     def __init__(self, cause: Exception) -> None:
@@ -563,7 +561,7 @@ class FakeEngine:
             return
         if isinstance(item, RequestError):
             # Core finishes the request with an error (freeing it) and the
-            # output processor raises the request error (OP 812-820).
+            # output processor raises the request error (OP 881-889).
             if s.registered:
                 self._free(s, "request_error")
                 s.registered = False
@@ -744,7 +742,7 @@ class FakeEngine:
     # ------------------------------------------------------------ admission
 
     def _validate(self, params: Any) -> None:
-        """AL 871-895 and 903-918: parameters a persistent-state stream
+        """AL 924-948 and 956-971: parameters a persistent-state stream
         refuses."""
         v = vx()
         if not isinstance(params, v.SamplingParams):
@@ -782,7 +780,7 @@ class FakeEngine:
             v.EngineDeadError,
         )
         if isinstance(admission, pre_registration):
-            # ``check_admission`` (AL 856) and earlier checks.
+            # ``check_admission`` (AL 900) and earlier checks.
             raise admission
         s = FakeStream(rid)
         self.streams[rid] = s
@@ -793,7 +791,7 @@ class FakeEngine:
         try:
             await self._admission_call(s, admission)
         except BaseException:
-            # AL 858-864: the engine core may hold the stream already.
+            # AL 902-908: the engine core may hold the stream already.
             await self._abort_send(s, "admission")
             raise
         reason = self._refusal(s, admission)
@@ -841,7 +839,7 @@ class FakeEngine:
     async def _with_credits(
         self, s: FakeStream, inputs: Any
     ) -> AsyncGenerator[Any, None]:
-        """AL 114-126: advance ``inputs`` only with a credit in hand."""
+        """AL 115-127: advance ``inputs`` only with a credit in hand."""
         position = 0
         while True:
             await s.collector.credits.acquire()
@@ -859,7 +857,7 @@ class FakeEngine:
             yield item
 
     async def _handle_inputs(self, s: FakeStream, inputs: Any) -> None:
-        """AL 757-843 ``handle_inputs``."""
+        """AL 777-887 ``handle_inputs``."""
         v = vx()
         if self.first_read_delay:
             await asyncio.sleep(self.first_read_delay)
@@ -909,7 +907,7 @@ class FakeEngine:
                 if s.registered:
                     await self._abort_send(s, "input")
             elif s.registered:
-                # The close (AL 836-841): the stream's last input.
+                # The close (AL 880-885): the stream's last input.
                 s.input_exhausted = True
                 self._log("close", s.request_id)
                 self._emit_in_order(s, position, close_outcome)
@@ -923,7 +921,7 @@ class FakeEngine:
         request_id: str,
         **kwargs: Any,
     ):
-        """AL 925-1055 ``generate`` for a persistent-state stream."""
+        """AL 978-1108 ``generate`` for a persistent-state stream."""
         v = vx()
         unknown = set(kwargs) - _GENERATE_KEYWORDS
         if unknown:

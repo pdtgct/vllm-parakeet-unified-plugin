@@ -62,7 +62,8 @@ The server loads a directory that the converter writes from the published `.nemo
 converter accepts that archive only, by its SHA-256.
 
 ```bash
-hf download nvidia/parakeet-unified-en-0.6b parakeet-unified-en-0.6b.nemo --local-dir .
+hf download nvidia/parakeet-unified-en-0.6b parakeet-unified-en-0.6b.nemo \
+    --revision fe53cd885760c96b6a5f51a0bfd362cb4584a98b --local-dir .
 python -m vllm_parakeet_unified.convert parakeet-unified-en-0.6b.nemo ./parakeet-unified-converted
 ```
 
@@ -78,7 +79,9 @@ vllm serve ./parakeet-unified-converted \
     --max-num-seqs 4
 ```
 
-This command serves core's `/v1/realtime` WebSocket.
+The model implements core's realtime interface, so core's `/v1/realtime` WebSocket route is the one for
+live streams. This command and that route have not been run with this model: the GPU tests called core's
+realtime serving code in process.
 
 `VLLM_PLUGINS` lists the plugins that vLLM loads:
 
@@ -111,7 +114,7 @@ list. The Riva frontend's README gives the endpoints and the options that enable
 - English only, and only the published checkpoint.
 - No latency or capacity has been measured.
 - No GPU test has run on this package since it became separate, and its Riva endpoints have been tested
-  only as far as the session interface, on CPU.
+  only as far as the session interface, on CPU ([evidence](docs/evidence.md#session-conformance-on-cpu)).
 
 ## Documentation
 
@@ -122,7 +125,8 @@ list. The Riva frontend's README gives the endpoints and the options that enable
 
 ## Tests
 
-With the core build installed, from a checkout of this repository:
+With the core build installed, from a checkout of this repository, and with pip 25.1 or newer (the first
+version with `--group`):
 
 ```bash
 pip install -e . --group test

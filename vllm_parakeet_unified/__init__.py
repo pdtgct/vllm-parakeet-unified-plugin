@@ -53,10 +53,10 @@ def create_session_factory(engine_client: Any, model_config: Any):
     ``VLLM_PLUGINS`` names and requires exactly one to accept, so this decides
     from the model configuration alone and imports nothing else (not numpy, not
     the Nemotron plugin) before it knows the model is this architecture's."""
-    architecture = (
-        getattr(model_config, "architecture", None)
-        or (list(model_config.architectures)[0])
-    )
+    architecture = getattr(model_config, "architecture", None)
+    if not architecture:
+        names = getattr(model_config, "architectures", None) or ()
+        architecture = next(iter(names), None)
     if architecture != ARCHITECTURE:
         return None
     from vllm_nemotron_asr_streaming.session.factory import build_session_factory

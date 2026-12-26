@@ -2,7 +2,7 @@
 # Copied from vllm-nemotron-asr-streaming-plugin c201f17,
 # tests/support/model_harness.py, trimmed to what this suite uses
 """The real model and model state on CPU, driven as core's model runner drives
-them on the target core, ``pdtgct/vllm`` at ``9503e3b878``
+them on the target core, ``pdtgct/vllm`` at ``fab1cba836``
 (``vllm/v1/worker/gpu/model_runner.py``:
 ``execute_model``, ``_dummy_run``, ``profile_run``, ``_dummy_sampler_run``;
 ``vllm/model_executor/warmup/kernel_warmup.py`` for later profiling steps).
