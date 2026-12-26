@@ -56,6 +56,17 @@ marks it special, so core's detokenizer drops it.
 | OR-9f | A start at more rows than an earlier server on the same compile cache | CPU at 4 then 128 rows; GPU the same, with the engine | both start; the compiled encoder equals the uncompiled one within 1e-4 on the CPU; on the GPU, identical tokens for each stream with a reference |
 | OR-17 | The float16 encoder at every captured size of a 128-row engine. At size `n`, `n` streams start together and make 14 calls each; from size 8 up one row each is silent, clipped and full-scale noise. Below size 4 the size is repeated with other speech until four speech streams have run | GPU; on a CPU with a small model and a stand-in graph driver | at every step the replayed size is `n`, every row's status is 0, every staged value is finite, and the replay equals the direct call of the same functions bit for bit in every staged field, output and page. Token IDs against the float32 batched call on a CPU: at most 5% of all speech streams differ, and at most a quarter of those of any one size |
 
+## Whole files
+
+| ID | Check | Where | Pass |
+| --- | --- | --- | --- |
+| OR-18 | Frame counts, buckets and batch limits; every setting that the architecture refuses; both architectures registered | CPU | as the design states |
+| OR-19 | Files of mixed lengths, encoded and decoded in one step, against NeMo's offline token IDs, and on a small model against the single-row decoder | CPU | identical |
+| OR-20 | Core's engine over a small model: more files than slots, one and two steps in flight, an abort at each stage, a failed file, identical files, the width of the returned rows, the page, the profile's batches, and the private names of the pinned plugin | CPU | each file's labels equal those of the file alone; every slot is free afterwards |
+| OR-21 | Encoder compilation for each bucket, and the decoder's captured graph through a stand-in driver | CPU | each frame compiles once and serving compiles none; labels equal the eager ones |
+| OR-22 | Core's API server with the frontend: the start, core's route, `Recognize` and the frontend's file route, and the documented command | CPU, small model | the three texts equal the file's own; live streams and unsupported options are refused, and files are still served |
+| OR-23 | Three engines of 66 rows (`--enforce-eager`, the default, and the default with the float16 encoder): the clips of the NeMo references together, a mix of 7.44, 30 and 54.4 s files, 65 files of 30 s, and eight files of 600 s | GPU | at float32, token IDs of the clips equal NeMo's; against the eager engine at most 2 labels in 1,000 differ, 10 with the float16 encoder; each frame compiled once; the profile's peak memory is at least every step's |
+
 ## Installed engine
 
 | ID | Check | Where | Pass |

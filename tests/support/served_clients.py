@@ -2,9 +2,9 @@
 # Copied from vllm-nemotron-asr-streaming-plugin c201f17,
 # tests/support/served_clients.py, trimmed to what this suite uses
 """Streams through an ``AsyncLLM`` engine as core's served routes send them: a
-stream as core's ``/v1/realtime`` serving feeds it, and a stream's packed units
-sent as they are. A client raises nothing a served request would not raise; the
-caller decides what the outcome must be.
+stream as core's ``/v1/realtime`` serving feeds it, a stream's packed units
+sent as they are, and a whole file. A client raises nothing a served request
+would not raise; the caller decides what the outcome must be.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -120,4 +121,44 @@ async def stream_units(engine: Any, units: list[Any], request_id: str) -> dict:
             result["finish_reason"], result["terminal"] = reason, ids
         else:
             result["reports"].append([ids, reason])
+    return result
+
+
+def file_prompt(config: Any, audio: np.ndarray) -> Any:
+    """The prompt core's transcription route builds for ``audio`` with the
+    whole-file architecture. ``config`` has the engine's ``model_config``."""
+    from vllm_parakeet_unified import ParakeetUnifiedWholeFileForRNNT
+
+    return ParakeetUnifiedWholeFileForRNNT.get_generation_prompt(
+        SimpleNamespace(
+            audio=audio,
+            stt_config=None,
+            model_config=config.model_config,
+            language=None,
+            task_type="transcribe",
+            request_prompt="",
+            to_language=None,
+            hotwords=None,
+        )
+    )
+
+
+async def transcribe_file(engine: Any, samples: np.ndarray, request_id: str) -> dict:
+    """One file as core's transcription route sends it: its token IDs, text
+    and finish reason."""
+    from vllm.sampling_params import RequestOutputKind, SamplingParams
+
+    from vllm_parakeet_unified.whole_file_config import ROW_BOUND
+
+    params = SamplingParams(
+        temperature=0, max_tokens=ROW_BOUND, output_kind=RequestOutputKind.FINAL_ONLY
+    )
+    result: dict[str, Any] = {"token_ids": [], "text": "", "finish_reason": None}
+    async for out in engine.generate(file_prompt(engine, samples), params, request_id):
+        completion = out.outputs[0]
+        result = {
+            "token_ids": list(completion.token_ids),
+            "text": completion.text,
+            "finish_reason": completion.finish_reason,
+        }
     return result

@@ -4,8 +4,9 @@
 ``register`` is independent of the Nemotron plugin's: core calls every allowed
 general plugin in entry-point order and filters only by name, so
 ``VLLM_PLUGINS=parakeet_unified`` alone must serve Parakeet Unified.
-It checks the core, then registers the architecture and its configuration hook,
-the ``parakeet_unified`` config parser and the tokenizer mode with its renderer.
+It checks the core, then registers the two architectures (buffered streaming and
+whole files) with their configuration hooks, the ``parakeet_unified`` config
+parser and the tokenizer mode with its renderer.
 It is idempotent and independent of the order of the two plugins' calls. It
 imports no model class module, initializes no device and loads no weights.
 """
@@ -44,17 +45,30 @@ def register() -> None:
         CONFIG_FORMAT,
         LAZY_MODEL,
         TOKENIZER_MODE,
+        WHOLE_FILE_ARCHITECTURE,
+        WHOLE_FILE_LAZY_MODEL,
     )
     from vllm_parakeet_unified.streaming_config import ParakeetUnifiedStreamingConfig
+    from vllm_parakeet_unified.whole_file_config import (
+        ParakeetUnifiedWholeFileConfig,
+    )
 
-    module_name, _, class_name = LAZY_MODEL.partition(":")
-    registered = ModelRegistry.models.get(ARCHITECTURE)
-    if (
-        getattr(registered, "module_name", None) != module_name
-        or getattr(registered, "class_name", None) != class_name
+    for architecture, lazy_model, config_hook in (
+        (ARCHITECTURE, LAZY_MODEL, ParakeetUnifiedStreamingConfig),
+        (
+            WHOLE_FILE_ARCHITECTURE,
+            WHOLE_FILE_LAZY_MODEL,
+            ParakeetUnifiedWholeFileConfig,
+        ),
     ):
-        ModelRegistry.register_model(ARCHITECTURE, LAZY_MODEL)
-    MODELS_CONFIG_MAP[ARCHITECTURE] = ParakeetUnifiedStreamingConfig
+        module_name, _, class_name = lazy_model.partition(":")
+        registered = ModelRegistry.models.get(architecture)
+        if (
+            getattr(registered, "module_name", None) != module_name
+            or getattr(registered, "class_name", None) != class_name
+        ):
+            ModelRegistry.register_model(architecture, lazy_model)
+        MODELS_CONFIG_MAP[architecture] = config_hook
 
     parsers = transformers_config._CONFIG_FORMAT_TO_CONFIG_PARSER
     if parsers.get(CONFIG_FORMAT) is not ParakeetUnifiedConfigParser:
@@ -77,5 +91,6 @@ def register() -> None:
     if RENDERER_REGISTRY.renderers.get(TOKENIZER_MODE) != renderer_target:
         RENDERER_REGISTRY.register(TOKENIZER_MODE, *renderer_target)
 
-    if ModelRegistry.models.get(ARCHITECTURE) is None:
-        raise RuntimeError(f"{ARCHITECTURE!r} was not registered")
+    for architecture in (ARCHITECTURE, WHOLE_FILE_ARCHITECTURE):
+        if ModelRegistry.models.get(architecture) is None:
+            raise RuntimeError(f"{architecture!r} was not registered")

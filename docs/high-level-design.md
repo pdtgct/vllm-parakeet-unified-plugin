@@ -12,6 +12,9 @@ steps. Released vLLM has no place for such state.
 This plugin serves the model on a vLLM core build that has one
 ([RFC 1](https://github.com/vllm-project/vllm/issues/65543): persistent state as a state layer).
 
+A recorded file needs no window. The model can encode it once with full context, which costs far less than one
+window for each 560 ms and, by the model card, makes fewer errors. The plugin therefore has a second architecture for [whole files](#whole-files). Every other section describes the live one.
+
 ## Terms
 
 - An **encoder frame** is 1,280 samples at 16 kHz (80 ms).
@@ -49,13 +52,13 @@ flowchart TB
 ## Registration
 
 `register()` is the `vllm.general_plugins` entry point. It registers the architecture
-`ParakeetUnifiedForRNNT` with its configuration hook, the config format `parakeet_unified` and the
+`ParakeetUnifiedForRNNT` and `ParakeetUnifiedWholeFileForRNNT`, each with its configuration hook, the config format `parakeet_unified` and the
 tokenizer mode `parakeet_unified` with its renderer. It does not depend on the Nemotron plugin's
 `register()`: the result is the same with or without that call, in either order. It raises before it
 changes a registry when the core build lacks the state layer or the model-state hooks.
 
-The session-factory entry point, `create_session_factory`, returns `None` for any other
-architecture before it imports anything. The frontend calls every installed factory entry point, so
+The session-factory entry point, `create_session_factory`, returns `None` for the architectures of other
+packages before it imports anything. The frontend calls every installed factory entry point, so
 this keeps an installed Parakeet plugin from affecting a server of another model.
 
 Core caches a model class's interface under a hash of the class's package. This package's classes
@@ -200,7 +203,74 @@ frames each call decodes, not by the samples received.
 The model has no end-of-utterance output. The factory therefore declares no endpointing and refuses
 an endpoint window or a forced end of utterance, and a transcript closes when its stream ends.
 
+## Whole files
+
+`--hf-overrides '{"architectures": ["ParakeetUnifiedWholeFileForRNNT"]}'` selects this architecture over the same
+converted directory. A server then transcribes files and refuses live streams. The two modes are separate servers
+because a step that encodes files can take seconds, and a live stream needs its step within one chunk.
+
+```mermaid
+flowchart TB
+  FILE["One file, up to 600 s"] --> ROUTE["Core's transcription route, or the frontend's Recognize and file route"]
+  ROUTE --> PROMPT["One audio item, one placeholder token per encoder frame"]
+  PROMPT --> STEP["Core schedules the file whole, in one step with others"]
+  STEP --> ENC["embed_multimodal: features and encoder, one batch per length bucket"]
+  ENC --> DEC["forward: every file of the step decoded together"]
+  DEC --> ROW["One output row: the transcript"]
+```
+
+**One file is one input.** The class uses core's input-driven streams, as the live one does. A request sends one
+input and closes, so its transcript is one row. Core ignores a client's token limit for such a request, so a
+transcript is complete or an error. The row bound is 75,000 labels: 10 for each of the 7,500 frames of 600 s,
+which is the most that the decoder can emit.
+
+**The longest file is 600 s,** vLLM's default limit of decoded audio. `MAX_SECONDS` in `whole_file_config.py`
+holds it, and the longest bucket, the row bound and the smallest `--max-model-len` follow. The server does not start
+when `VLLM_MAX_AUDIO_DECODE_DURATION_S` is higher, because vLLM would then accept files that the model refuses.
+
+**Physical and valid frames.** The centred short-time Fourier transform adds one mel frame, so 30 s give 376
+encoder frames, of which 375 are valid. The prompt and the buckets count physical frames. Masks and the decoder
+use valid ones.
+
+**Encoder batches.** A step's files are grouped into seven buckets by length: 10, 20, 30, 60, 120, 300 and 600 s.
+Each file is padded with silence to its bucket. A batch holds at most:
+
+- 57,000,000 for rows x frames squared, which is one 600 s file, because attention grows with that product;
+- 24,576 padded frames, because the first subsampling layer writes about 262 KB for each.
+
+Core's own profile encodes 600 s files only, and the second kind of batch needs more memory. The model's profile
+step therefore runs both.
+
+**Decoder.** The files of a step are packed one after another. Each row has its own frame index into the packed
+frames, so the number of label trips is that of the longest row, not a sum over rows. A row whose values are not
+finite fails alone.
+
+**The page is one integer that nothing reads.** Nothing of a file outlives its step. The page exists so that core
+counts slots, admits a file by slot and never preempts one. Core would divide the free memory by its eight bytes,
+so `--num-gpu-blocks-override` has to give the count.
+
+**Compilation and capture.** Before core's memory profile, each bucket's encoder is compiled for one file and,
+except at 600 s, for a varying number of files: 13 frames for 66 files. A later compilation raises. Core encodes
+outside its own graphs, so these frames are not captured. The decoder is one CUDA graph for every step, because
+row count, lengths and offsets are values in its buffers. The graph holds one label trip that the device repeats
+while a file has a frame left. Where PyTorch cannot record such a loop, the graph holds 32 trips and the host
+replays it until every file is done. `parakeet_execution_arm` and `--enforce-eager` apply as in the live mode.
+
+**Repeated audio is encoded again.** Core's multimodal processor cache is off, so each request's file has its own
+identity.
+
+**The frontend.** `create_session_factory` returns a factory whose `open` refuses live streams. It does not
+declare its own file transcription, so the frontend's file entries use core's transcription service. The server
+serves the `transcription` task only. Core loads the frontend there if the frontend declares that task, which its
+releases after v0.5.0rc2 do.
+
+The model state replaces four methods of the Nemotron plugin's. Two of them are private to that plugin, and a test
+fails when a change of the pin changes them.
+
 ## Limits
+
+These are the live mode's. The whole-file mode shares the first and the third, takes files of at most 600 s, and
+refuses the options that name a geometry or a capture size.
 
 - float32, except for the encoder with `experimental_encoder_compute_dtype`. Other values of that option,
   another `--dtype` and another `precision` in the converted configuration are refused. TF32 is off at
@@ -214,7 +284,7 @@ an endpoint window or a forced end of utterance, and a transcript closes when it
 - The published English checkpoint only.
 - No endpointing. One final transcript per stream.
 - No client-selected geometry, and no `R = 0`.
-- Core's `POST /v1/audio/transcriptions` is refused. Whole files go through the frontend's file route,
+- Core's `POST /v1/audio/transcriptions` is refused. The frontend's file route accepts whole files,
   as buffered streams.
 - Latency and capacity are measured on one A40 at the default geometry only
   ([evidence](evidence.md#latency-and-capacity-on-an-a40)).
@@ -226,3 +296,4 @@ an endpoint window or a forced end of utterance, and a transcript closes when it
 - Reduce the time that each row adds to a step, which limits the number of streams on an A40.
 - Capture shorter windows for a stream's first calls, if the measurements show that they pay.
 - Let a client choose an admitted geometry, once the frontend has an option for it.
+- Whole files: word times, and files longer than 600 s.

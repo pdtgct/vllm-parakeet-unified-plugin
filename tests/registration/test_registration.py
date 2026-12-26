@@ -278,7 +278,9 @@ def test_the_processor_cache_log_names_this_architecture(tmp_path, caplog, monke
             model_config
         )
     assert cache.mm_processor_cache_gb == 0
-    (message,) = [
+    # A set: once core has configured its logger, pytest captures there and at the
+    # root, and this test lets the record reach both.
+    (message,) = {
         r.getMessage() for r in caplog.records if "processor-cache" in r.getMessage()
-    ]
+    }
     assert "ParakeetUnifiedForRNNT" in message and "Nemotron" not in message

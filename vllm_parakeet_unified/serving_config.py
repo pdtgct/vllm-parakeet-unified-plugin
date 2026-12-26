@@ -240,9 +240,13 @@ def encoder_dtype_errors(config: Any) -> list[str]:
 
 
 def serving_errors(
-    config: ParakeetUnifiedServingConfig, *, enforce_eager: bool = False
+    config: ParakeetUnifiedServingConfig,
+    *,
+    enforce_eager: bool = False,
+    hidden_size: int = CARRIER_WIDTH,
 ) -> list[str]:
-    """Why ``config`` (after ``--hf-overrides``) cannot be served, or ``[]``."""
+    """Why ``config`` (after ``--hf-overrides``) cannot be served, or ``[]``.
+    ``hidden_size`` is the width of the architecture's embedding rows."""
     errors: list[str] = graph_errors(config, enforce_eager=enforce_eager)
     if [tuple(g) for g in config.geometries] != list(GEOMETRY_TABLE):
         errors.append("geometries is not the admitted geometry table")
@@ -251,8 +255,8 @@ def serving_errors(
     if config.precision != "float32":
         errors.append(f"precision {config.precision!r} is not supported")
     errors.extend(encoder_dtype_errors(config))
-    if config.hidden_size != CARRIER_WIDTH:
-        errors.append(f"hidden_size {config.hidden_size} is not {CARRIER_WIDTH}")
+    if config.hidden_size != hidden_size:
+        errors.append(f"hidden_size {config.hidden_size} is not {hidden_size}")
     if dict(config.prompt_dictionary) != {"en-US": 0}:
         errors.append("prompt_dictionary is not {'en-US': 0}")
     if getattr(config, "num_prompts", None) != 1:

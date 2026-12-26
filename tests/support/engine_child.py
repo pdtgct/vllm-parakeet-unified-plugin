@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copied from vllm-nemotron-asr-streaming-plugin c201f17 tests/support/engine_child.py
 """Installed engines in fresh child processes, for the installed-engine checks
-(``test_serving_gpu``, ``test_graphs_gpu``).
+(``test_serving_gpu``, ``test_graphs_gpu``, ``test_whole_file_gpu``).
 
 ``AsyncLLM`` runs its engine core in another process, and the engine asks core
 for a fixed fraction of the device's total memory, which core refuses when less
@@ -21,7 +21,10 @@ The child reads a JSON request and writes a JSON reply:
   16 kHz file packed as a whole file at that Parakeet Unified geometry index and
   fed as one input-driven stream (``served_clients.stream_units``), or
   ``{"id", "audio", "realtime": true}``, fed on core's realtime path
-  (``served_clients.transcribe_stream``); ``reads["streams"]`` holds each
+  (``served_clients.transcribe_stream``), or ``{"id", "audio", "whole_file":
+  true}`` (and optionally ``"samples"``, the file repeated and cut to that many
+  samples, and ``"delay"``, seconds to wait first), one request of the
+  whole-file architecture; ``reads["streams"]`` holds each
   stream's result by ID; a stream with a ``"failure"`` entry ``{"changed_call",
   "geometry", "calls"}`` sends only its first ``calls`` units, the unit
   ``changed_call`` (counting from 1) carrying the header of another admitted
@@ -34,10 +37,11 @@ The child reads a JSON request and writes a JSON reply:
   ``reads["failure_sequence"]`` holds the attempts); ``after_reads`` (names run
   after the streams); ``env`` (environment variables the child sets before it
   imports vLLM).
-* reply: ``ok``; ``error`` (every message in the failure's chain, its types
-  and its formatted traceback) when the engine did not start or a phase
-  raised; ``reads``; ``records`` (every record the plugins' loggers emitted at
-  WARNING or above in the child, as ``[levelname, message]``).
+* reply: ``ok``; ``start_seconds`` (the engine's start); ``error`` (every
+  message in the failure's chain, its types and its formatted traceback) when
+  the engine did not start or a phase raised; ``reads``; ``records`` (every
+  record the plugins' loggers emitted at WARNING or above in the child, as
+  ``[levelname, message]``).
 """
 
 from __future__ import annotations
@@ -48,6 +52,7 @@ import logging
 import os
 import subprocess
 import sys
+import time
 import traceback
 from collections.abc import Callable
 from pathlib import Path
@@ -143,7 +148,9 @@ def _start_async(request: dict[str, Any], reply: dict[str, Any]) -> Any:
     from vllm.v1.engine.async_llm import AsyncLLM
 
     async def run() -> None:
+        started = time.perf_counter()
         llm = AsyncLLM.from_engine_args(AsyncEngineArgs(**request["settings"]))
+        reply["start_seconds"] = time.perf_counter() - started
         try:
             reply["ok"] = True
             for name in request.get("reads", ()):
@@ -182,6 +189,10 @@ async def _run_streams(llm: Any, phases: Any, reply: dict[str, Any]) -> None:
 
     async def run(spec: dict[str, Any]) -> Any:
         samples = samples_of(spec)
+        if spec.get("whole_file"):
+            await asyncio.sleep(float(spec.get("delay", 0)))
+            samples = np.resize(samples, int(spec.get("samples", len(samples))))
+            return await served_clients.transcribe_file(llm, samples, spec["id"])
         if spec.get("realtime"):
             from vllm_parakeet_unified.serving_model import (
                 ParakeetUnifiedForRNNT,

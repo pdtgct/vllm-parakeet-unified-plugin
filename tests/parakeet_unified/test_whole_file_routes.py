@@ -1,0 +1,343 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The entries of the whole-file mode on the CPU (OR-22): core's
+``POST /v1/audio/transcriptions``, the frontend's ``Recognize`` and its file
+route.
+
+``support.whole_file_server`` starts core's API server with the frontend as
+``VLLM_PLUGINS`` loads it; core's task gate is not bypassed. The tests need a
+frontend release after v0.5.0rc2 and skip on an earlier one."""
+
+from __future__ import annotations
+
+import io
+import json
+import shlex
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+pytest.importorskip("torch")
+pytest.importorskip("vllm")
+pytest.importorskip("vllm_riva_frontend")
+sf = pytest.importorskip("soundfile")
+
+import grpc  # noqa: E402
+from support import whole_file_engine as e  # noqa: E402
+from support import whole_file_server as s  # noqa: E402
+from vllm_riva_frontend.lifecycle import RivaFrontendPlugin  # noqa: E402
+
+from vllm_parakeet_unified import whole_file_config as W  # noqa: E402
+
+try:
+    import vllm.entrypoints.openai.responses.protocol  # noqa: F401
+except TypeError as error:  # Python 3.11.5's typing
+    pytest.skip(f"core's API server does not import: {error}", allow_module_level=True)
+
+pytestmark = pytest.mark.skipif(
+    "transcription" not in RivaFrontendPlugin.required_tasks,
+    reason="this vllm-riva-frontend serves no model without live streams",
+)
+
+PLUGINS = "parakeet_unified,riva_frontend"
+CORE = "/v1/audio/transcriptions"
+FRONTEND = f"{s.PREFIX}/audio/transcriptions"
+SAMPLES = (16_000, 40_000, 90_000, 161_120, 12_345)
+
+
+def _pcm(samples: int, seed: int = 0) -> np.ndarray:
+    noise = np.random.default_rng(seed).standard_normal(samples) * 0.1
+    return (noise.clip(-1, 1) * 32767).astype(np.int16)
+
+
+def _wav(pcm: np.ndarray) -> bytes:
+    out = io.BytesIO()
+    sf.write(out, pcm, W.SAMPLE_RATE, format="WAV", subtype="PCM_16")
+    return out.getvalue()
+
+
+@pytest.fixture(scope="module")
+def model_dir(tmp_path_factory):
+    return e.write_model_dir(tmp_path_factory.mktemp("whole-file"))
+
+
+@pytest.fixture(scope="module")
+def server(model_dir):
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("VLLM_PLUGINS", PLUGINS)
+        # The engine core's process; a forked one inherits PyTorch's threads.
+        patch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
+        started = s.Server(
+            model_dir, frontend={"max_concurrent_files": 3, "max_file_owners": 12}
+        )
+        yield started
+        started.close()
+
+
+@pytest.fixture(scope="module")
+def expected(model_dir, server):
+    """The text of a file: its labels alone, through the server's tokenizer."""
+    labels = e.reference(model_dir)
+    tokenizer = server.engine.renderer.get_tokenizer()
+
+    def text(pcm: np.ndarray) -> str:
+        audio = pcm.astype(np.float32) / 32768.0
+        return tokenizer.decode(labels(audio), skip_special_tokens=True).strip()
+
+    return text
+
+
+def _post(server, path: str, pcm: np.ndarray, **fields):
+    return server.request(
+        "POST",
+        path,
+        files={"file": ("a.wav", _wav(pcm), "audio/wav")},
+        data={"model": s.MODEL, **fields},
+    )
+
+
+def _recognize(server, pcm: np.ndarray, **fields):
+    import riva.client.proto.riva_asr_pb2 as rasr
+    import riva.client.proto.riva_asr_pb2_grpc as rasr_grpc
+    from riva.client.proto.riva_audio_pb2 import AudioEncoding
+
+    config = rasr.RecognitionConfig(
+        encoding=AudioEncoding.LINEAR_PCM,
+        sample_rate_hertz=W.SAMPLE_RATE,
+        language_code="en-US",
+        max_alternatives=1,
+        audio_channel_count=1,
+        **fields,
+    )
+    with grpc.insecure_channel(server.address) as channel:
+        reply = rasr_grpc.RivaSpeechRecognitionStub(channel).Recognize(
+            rasr.RecognizeRequest(config=config, audio=pcm.tobytes()), timeout=120
+        )
+    return "".join(r.alternatives[0].transcript for r in reply.results).strip()
+
+
+# ------------------------------------------------------------------- start
+
+
+# @spec OR-22
+def test_the_server_starts_with_the_frontend(server):
+    assert list(server.tasks) == ["transcription"]
+    assert server.plugins == ["riva_frontend"]
+    assert server.request("GET", "/ready").status_code == 200
+    ready = server.request("GET", f"{s.PREFIX}/health/ready")
+    assert ready.json()["status"] == "ready"
+
+
+# @spec OR-22
+def test_a_frontend_that_declares_the_realtime_task_only_is_skipped(monkeypatch):
+    """Frontend releases up to v0.5.0rc2: core's gate leaves them out."""
+    from vllm.plugins import load_endpoint_plugins
+
+    monkeypatch.setenv("VLLM_PLUGINS", PLUGINS)
+    names = [plugin.name for plugin in load_endpoint_plugins(("transcription",))]
+    assert names == ["riva_frontend"]
+    monkeypatch.setattr(RivaFrontendPlugin, "required_tasks", ("realtime",))
+    assert load_endpoint_plugins(("transcription",)) == []
+
+
+# @spec OR-22
+def test_the_documented_command_is_accepted(model_dir):
+    """The quick start's command, on the CPU, through core's parser and
+    configuration and the frontend's own checks of its options."""
+    from unittest import mock
+
+    from vllm.config import DeviceConfig
+    from vllm.engine.arg_utils import AsyncEngineArgs
+    from vllm_riva_frontend import config as frontend
+
+    page = Path(__file__).parents[2] / "docs" / "quickstart.md"
+    (command,) = [
+        block
+        for block in page.read_text().split("```")
+        if "vllm serve" in block and "ParakeetUnifiedWholeFileForRNNT" in block
+    ]
+    words = shlex.split(command.removeprefix("bash").replace("\\\n", ""))
+    assert words[:3] == [f"VLLM_PLUGINS={PLUGINS}", "vllm", "serve"]
+    args = s.parse_args(model_dir, *words[4:], "--enforce-eager")
+    with mock.patch.object(DeviceConfig, "__post_init__", s._on_the_cpu):
+        config = AsyncEngineArgs.from_cli_args(args).create_engine_config()
+    scheduler = config.scheduler_config
+    assert not scheduler.enable_chunked_prefill
+    options = frontend.parse_config(config.additional_config)
+    slots = config.cache_config.num_gpu_blocks_override - 1
+    capacity = frontend.Capacity(slots=slots, active_limit=scheduler.max_num_seqs)
+    assert frontend.derive_file_caps(options, capacity, True) == (64, 66, True)
+
+
+# ------------------------------------------------------------------- files
+
+
+# @spec OR-22
+@pytest.mark.parametrize("samples", SAMPLES)
+def test_the_three_entries_return_the_file_s_transcript(server, expected, samples):
+    pcm = _pcm(samples, seed=samples)
+    text = expected(pcm)
+    assert text
+    core = _post(server, CORE, pcm)
+    assert core.status_code == 200, core.text
+    assert core.json()["text"].strip() == text
+    frontend = _post(server, FRONTEND, pcm)
+    assert frontend.status_code == 200, frontend.text
+    assert frontend.json()["text"].strip() == text
+    assert _recognize(server, pcm) == text
+
+
+# @spec OR-22
+def test_a_completion_limit_does_not_shorten_the_transcript(server, expected):
+    """Core ignores a token limit for an input-driven stream."""
+    pcm = _pcm(90_000, seed=3)
+    reply = _post(server, CORE, pcm, max_completion_tokens="1")
+    assert reply.status_code == 200, reply.text
+    assert reply.json()["text"].strip() == expected(pcm)
+
+
+# @spec OR-22
+@pytest.mark.parametrize("path", [CORE, FRONTEND])
+def test_an_event_stream_carries_the_whole_transcript(server, expected, path):
+    pcm = _pcm(40_000, seed=4)
+    reply = _post(server, path, pcm, stream="true")
+    assert reply.status_code == 200, reply.text
+    events = [
+        json.loads(line[6:])
+        for line in reply.text.splitlines()
+        if line.startswith("data: ") and line != "data: [DONE]"
+    ]
+    parts = [
+        choice["delta"].get("content") or ""
+        for event in events
+        for choice in event["choices"]
+    ]
+    assert "".join(parts).strip() == expected(pcm)
+
+
+# @spec OR-22
+def test_files_sent_at_once_keep_their_own_transcripts(server, expected):
+    clips = [_pcm(8_000 + 3_000 * i, seed=20 + i) for i in range(9)]
+    sends = [
+        _recognize,
+        lambda *a: _post(*a[:1], FRONTEND, a[1]).json()["text"].strip(),
+    ]
+    with ThreadPoolExecutor(len(clips)) as pool:
+        texts = list(
+            pool.map(lambda i: sends[i % 2](server, clips[i]), range(len(clips)))
+        )
+    assert texts == [expected(clip) for clip in clips]
+
+
+# ---------------------------------------------------------------- refusals
+
+
+# @spec OR-22
+@pytest.mark.parametrize(
+    "fields, words",
+    [
+        ({"language": "de"}, "language"),
+        ({"prompt": "names"}, "prompt"),
+        ({"hotwords": "names"}, "hotwords"),
+        ({"response_format": "verbose_json"}, "verbose_json"),
+    ],
+    ids=["language", "prompt", "hotwords", "timestamps"],
+)
+def test_core_s_route_refuses_what_the_model_lacks(server, fields, words):
+    reply = _post(server, CORE, _pcm(16_000), **fields)
+    assert reply.status_code == 400, reply.text
+    assert words in reply.text
+
+
+# @spec OR-22
+def test_recognize_refuses_word_times(server):
+    with pytest.raises(grpc.RpcError) as refused:
+        _recognize(server, _pcm(16_000), enable_word_time_offsets=True)
+    assert refused.value.code() is grpc.StatusCode.INVALID_ARGUMENT
+    assert "enable_word_time_offsets" in refused.value.details()
+
+
+# @spec OR-22
+@pytest.mark.parametrize("path", [CORE, FRONTEND])
+def test_a_file_above_the_limit_is_refused(server, path):
+    reply = _post(server, path, np.zeros(W.MAX_SAMPLES + 1_600, np.int16))
+    assert reply.status_code == 400, reply.text
+    assert _post(server, path, _pcm(16_000)).status_code == 200
+
+
+# @spec OR-22
+def test_live_streams_are_refused_and_files_still_served(server, expected):
+    import riva.client.proto.riva_asr_pb2 as rasr
+    import riva.client.proto.riva_asr_pb2_grpc as rasr_grpc
+    from riva.client.proto.riva_audio_pb2 import AudioEncoding
+
+    config = rasr.StreamingRecognitionConfig(
+        config=rasr.RecognitionConfig(
+            encoding=AudioEncoding.LINEAR_PCM,
+            sample_rate_hertz=W.SAMPLE_RATE,
+            language_code="en-US",
+        )
+    )
+    first = rasr.StreamingRecognizeRequest(streaming_config=config)
+    with grpc.insecure_channel(server.address) as channel:
+        stub = rasr_grpc.RivaSpeechRecognitionStub(channel)
+        with pytest.raises(grpc.RpcError) as info:
+            list(stub.StreamingRecognize(iter([first]), timeout=30))
+    assert info.value.code() is grpc.StatusCode.UNIMPLEMENTED
+    assert "live streams are not served" in info.value.details()
+
+    sent = server.websocket(f"{s.PREFIX}/realtime?intent=transcription")
+    assert [message["type"] for message in sent] == [
+        "websocket.accept",
+        "websocket.send",
+        "websocket.close",
+    ]
+    assert json.loads(sent[1]["text"])["error"]["code"] == "unsupported_capability"
+    # Core mounts its live route for the ``realtime`` task alone.
+    assert server.websocket("/v1/realtime")[-1]["type"] == "websocket.close"
+
+    pcm = _pcm(16_000, seed=5)
+    assert _recognize(server, pcm) == expected(pcm)
+
+
+# @spec OR-22
+def test_the_session_factory_opens_no_live_stream(server):
+    from vllm_nemotron_asr_streaming.session.errors import SessionRefused
+
+    from vllm_parakeet_unified import create_session_factory
+
+    engine = server.engine
+    factory = create_session_factory(engine, engine.model_config)
+    assert factory.locales == {"en-US"}
+    assert factory.default_locale == "en-US"
+    assert getattr(factory, "supports_transcribe_file", False) is False
+    with pytest.raises(SessionRefused, match="is not supported for this model"):
+        server.run(factory.open(locale="en-US"))
+
+
+# @spec OR-22
+def test_a_second_input_ends_the_request_in_an_error(server, expected):
+    """A request is one file; the server serves the next one."""
+    from vllm.engine.protocol import StreamingInput
+    from vllm.exceptions import GenerationError
+    from vllm.sampling_params import RequestOutputKind, SamplingParams
+
+    pcm = _pcm(16_000, seed=6)
+    audio = pcm.astype(np.float32) / 32768.0
+    params = SamplingParams(
+        temperature=0, max_tokens=W.ROW_BOUND, output_kind=RequestOutputKind.DELTA
+    )
+
+    async def send(files: int, name: str) -> list[str | None]:
+        async def inputs():
+            for _ in range(files):
+                yield StreamingInput(prompt=e.file_prompt(server.config, audio))
+
+        outputs = server.engine.generate(inputs(), params, name)
+        return [output.outputs[0].finish_reason async for output in outputs]
+
+    assert "error" not in server.run(send(1, "one"))
+    with pytest.raises(GenerationError, match="could not advance"):
+        server.run(send(2, "two"))
+    assert _recognize(server, pcm) == expected(pcm)
