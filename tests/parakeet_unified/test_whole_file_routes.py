@@ -28,6 +28,7 @@ sf = pytest.importorskip("soundfile")
 import grpc  # noqa: E402
 from support import whole_file_engine as e  # noqa: E402
 from support import whole_file_server as s  # noqa: E402
+from vllm_nemotron_asr_streaming.session.errors import SessionRefused  # noqa: E402
 from vllm_riva_frontend.lifecycle import RivaFrontendPlugin  # noqa: E402
 
 from vllm_parakeet_unified import whole_file_config as W  # noqa: E402
@@ -243,8 +244,10 @@ def test_files_sent_at_once_keep_their_own_transcripts(server, expected):
         ({"prompt": "names"}, "prompt"),
         ({"hotwords": "names"}, "hotwords"),
         ({"response_format": "verbose_json"}, "verbose_json"),
+        ({"vllm_xargs": '{"kept_frames": [0, 4]}'}, "kept_frames"),
+        ({"vllm_xargs": '{"kept_frames": {"first": 0, "end": 4}}'}, "kept_frames"),
     ],
-    ids=["language", "prompt", "hotwords", "timestamps"],
+    ids=["language", "prompt", "hotwords", "timestamps", "cuts", "cuts-mapping"],
 )
 def test_core_s_route_refuses_what_the_model_lacks(server, fields, words):
     reply = _post(server, CORE, _pcm(16_000), **fields)
@@ -373,6 +376,7 @@ def test_a_cancelled_long_file_leaves_the_engine_s_slots(server, expected):
             await asyncio.sleep(0)
         await asyncio.wait({call})
         assert call.cancelled() and not factory._requests
+        assert await factory.drain(0) == []
         assert server.engine.output_processor.get_num_unfinished_requests() == 0
         # Every slot takes a file again.
         pcm = _pcm(16_000, seed=5)
@@ -382,6 +386,37 @@ def test_a_cancelled_long_file_leaves_the_engine_s_slots(server, expected):
 
     pcm, done = server.run(cancelled())
     assert {d.text.strip() for d in done} == {expected(pcm)}
+
+
+# @spec OR-24
+def test_an_abort_that_fails_reaches_drain(server, expected, monkeypatch):
+    """Core's own cancellation path. The abort is sent here before it fails, so
+    that the server of the other tests keeps its slots."""
+    factory, abort = _factory(server), server.engine.abort
+    failed = RuntimeError("the abort was not sent")
+
+    async def fails(*args, **kwargs):
+        await abort(*args, **kwargs)
+        raise failed
+
+    async def cancelled():
+        long = np.zeros(1_050 * W.SAMPLE_RATE, np.float32)
+        call = asyncio.ensure_future(factory.transcribe_file(long, locale="en-US"))
+        await asyncio.sleep(1)
+        monkeypatch.setattr(server.engine, "abort", fails)
+        call.cancel()
+        await asyncio.wait({call})
+        monkeypatch.undo()
+        assert call.cancelled()
+        faults = await factory.drain(0)
+        assert faults and set(faults) == {failed}
+        with pytest.raises(SessionRefused) as refused:
+            await factory.transcribe_file(long[:16_000], locale="en-US")
+        assert refused.value.reason == "retirement_failed"
+
+    server.run(cancelled())
+    pcm = _pcm(16_000, seed=7)
+    assert _recognize(server, pcm) == expected(pcm)
 
 
 # @spec OR-22

@@ -15,9 +15,14 @@ import pytest
 
 pytest.importorskip("vllm")
 
-from vllm.exceptions import GenerationError, QueueOverflowError  # noqa: E402
+from vllm.exceptions import (  # noqa: E402
+    EngineFaultedError,
+    GenerationError,
+    QueueOverflowError,
+)
 from vllm.v1.engine.exceptions import (  # noqa: E402
     EngineDeadError,
+    EngineGenerateError,
     StreamAdmissionError,
 )
 from vllm_nemotron_asr_streaming.session.errors import (  # noqa: E402
@@ -162,7 +167,10 @@ class Engine:
         #: ``answer(number of the admitted request)``: its finish reason, or an
         #: exception it raises.
         self.answer = lambda number: "stop"
+        #: What a request waits for before it returns; one that raises does not.
         self.hold: asyncio.Event | None = None
+        #: What the submission of an abort raises.
+        self.abort_error: Exception | None = None
         self.names: list[str] = []
         self.running: set[str] = set()
         self.most = 0
@@ -188,21 +196,23 @@ class Engine:
             number = len(self.starts)
             self.starts.append(int(audio[0]))
             self.sizes.append(len(audio))
-            if self.hold is not None:
+            answer = self.answer(number)
+            if self.hold is not None and not isinstance(answer, Exception):
                 await self.hold.wait()
             await asyncio.sleep(0)
-            answer = self.answer(number)
             if isinstance(answer, Exception):
                 raise answer
             kept = params.extra_args[V.KEPT_FRAMES_KEY]
             labels = audio[::FRAME][kept["first"] : kept["end"]].astype(int).tolist()
             for ids, reason in ((labels, None), ([], answer)):
                 output = SimpleNamespace(token_ids=ids, finish_reason=reason)
-                yield SimpleNamespace(outputs=[output])
+                yield SimpleNamespace(outputs=[output], finished=reason is not None)
         except (asyncio.CancelledError, GeneratorExit):
             for _ in range(5):
                 await asyncio.sleep(0)
             self.aborts.append(name)
+            if self.abort_error is not None:
+                raise self.abort_error
             raise
         finally:
             self.running.discard(name)
@@ -394,6 +404,142 @@ def test_a_cancelled_file_closes_every_request(factory, stage, cancellations):
     asyncio.run(run())
 
 
+def test_a_cancellation_comes_before_a_window_s_error(factory):
+    engine = factory._engine
+    engine.answer = lambda number: GenerationError("no") if number == 0 else "stop"
+
+    async def run():
+        engine.hold = asyncio.Event()
+        call = asyncio.ensure_future(_transcribe(factory, _numbered(1_000 * RATE)))
+        while len(engine.starts) < 8 or len(engine.running) == 8:
+            await asyncio.sleep(0)
+        # One window has failed, and the others' aborts are being submitted.
+        while not any(task.cancelling() for task in factory._requests):
+            await asyncio.sleep(0)
+        assert not call.done()
+        call.cancel()
+        await asyncio.wait({call})
+        assert call.cancelled()
+        assert _is_idle(factory)
+
+    asyncio.run(run())
+
+
+def test_a_failed_file_leaves_no_cancellation_on_its_caller(factory):
+    factory._engine.answer = lambda number: GenerationError("no")
+
+    async def run():
+        with pytest.raises(SessionFailed):
+            await _transcribe(factory, _numbered(1_000 * RATE))
+        assert asyncio.current_task().cancelling() == 0
+
+    asyncio.run(run())
+
+
+def test_an_earlier_cancellation_of_the_caller_does_not_hide_an_error(factory):
+    factory._engine.answer = lambda number: GenerationError("no")
+
+    async def cleanup():
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            with pytest.raises(SessionFailed):
+                await _transcribe(factory, _numbered(16_000))
+            raise
+
+    async def run():
+        task = asyncio.ensure_future(cleanup())
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.wait({task})
+        assert task.cancelled()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("ending", ["cancelled", "failed", "late"])
+def test_an_abort_that_fails_is_reported_once_and_ends_admission(
+    factory, monkeypatch, caplog, ending
+):
+    engine, broken = factory._engine, RuntimeError("the abort was not sent")
+    engine.abort_error = broken
+    if ending == "failed":
+        engine.answer = lambda number: GenerationError("no") if number == 0 else "stop"
+    if ending == "late":
+        monkeypatch.setattr(session, "WINDOW_SECONDS", 0.1)
+
+    async def run():
+        engine.hold = asyncio.Event()
+        call = asyncio.ensure_future(_transcribe(factory, _numbered(1_000 * RATE)))
+        if ending == "cancelled":
+            await asyncio.sleep(0.02)
+            call.cancel()
+        await asyncio.wait({call})
+        # The caller's own result stands.
+        if ending == "cancelled":
+            assert call.cancelled()
+        else:
+            assert isinstance(call.exception(), SessionFailed)
+        assert _is_idle(factory)
+        aborts = 7 if ending == "failed" else 8
+        assert len(engine.aborts) == aborts and len(engine.names) == 8
+        assert caplog.text.count("ended with a fault") == aborts
+        engine.hold = engine.abort_error = None
+        with pytest.raises(SessionRefused) as refused:
+            await _transcribe(factory, _numbered(16_000))
+        assert refused.value.reason == "retirement_failed"
+        assert len(engine.names) == 8, "no request reached the engine"
+        assert await factory.drain(0) == [broken] * aborts
+        assert await factory.drain(0) == []
+
+    asyncio.run(run())
+
+
+def test_a_dead_engine_s_abort_is_reported_and_admission_stays(factory):
+    """No slot is in doubt, but no caller has received the error."""
+    engine = factory._engine
+    engine.abort_error = EngineDeadError()
+
+    async def run():
+        engine.hold = asyncio.Event()
+        call = asyncio.ensure_future(_transcribe(factory, _numbered(16_000)))
+        await asyncio.sleep(0.02)
+        call.cancel()
+        await asyncio.wait({call})
+        assert call.cancelled()
+        assert await factory.drain(0) == [engine.abort_error]
+        engine.hold = engine.abort_error = None
+        assert (await _transcribe(factory, _numbered(16_000))).text
+
+    asyncio.run(run())
+
+
+def test_the_end_of_a_request_shows_whether_its_slot_is_free():
+    interrupted = asyncio.CancelledError()
+    interrupted.__context__ = asyncio.CancelledError()
+    for error, before, after in (
+        (asyncio.CancelledError(), True, True),
+        (interrupted, False, False),
+        (EngineDeadError(), True, True),
+        (GenerationError("no"), True, True),
+        (EngineGenerateError(), False, True),
+        (StreamAdmissionError("active_limit"), True, False),
+        (EngineFaultedError(), True, False),
+        (RuntimeError(), False, False),
+    ):
+        found = [session._has_retired(error, admitted) for admitted in (False, True)]
+        assert found == [before, after], repr(error)
+
+
+def test_an_admitted_window_is_not_submitted_again(factory):
+    engine = factory._engine
+    engine.answer = lambda number: StreamAdmissionError("active_limit")
+    with pytest.raises(SessionRefused) as refused:
+        asyncio.run(_transcribe(factory, _numbered(16_000)))
+    assert refused.value.reason == "active_limit", "a second try was refused"
+    assert len(engine.names) == 1
+
+
 @pytest.mark.parametrize(
     "answer, reason",
     [
@@ -402,6 +548,7 @@ def test_a_cancelled_file_closes_every_request(factory, stage, cancellations):
         ("length", "abnormal_end"),
         (GenerationError("Internal server error"), "rejected_input"),
         (EngineDeadError(), "engine_dead"),
+        (EngineGenerateError(), "abnormal_end"),
         (RuntimeError("a defect"), "abnormal_end"),
     ],
 )
@@ -414,9 +561,12 @@ def test_a_failed_window_fails_the_file(factory, answer, reason):
     # No window is submitted afterwards, and none is left.
     assert len(engine.names) < 30
     assert _is_idle(factory)
-    # The next file is served.
+    if isinstance(answer, RuntimeError):
+        return  # ``generate`` raises nothing like it unless an abort failed.
+    # The next file is served, and the caller has the only report.
     engine.answer = lambda number: "stop"
     assert asyncio.run(_transcribe(factory, _numbered(16_000))).text
+    assert asyncio.run(factory.drain(0)) == []
 
 
 def test_a_window_that_ends_without_a_result_fails_the_file(factory, monkeypatch):
@@ -431,6 +581,20 @@ def test_a_window_that_ends_without_a_result_fails_the_file(factory, monkeypatch
     monkeypatch.setattr(factory, "_transcribe", lost)
     with pytest.raises(SessionFailed, match="no transcript"):
         asyncio.run(_transcribe(factory, _numbered(700 * RATE)))
+
+
+def test_a_drain_while_serving_does_not_stop_a_file(factory):
+    """The frontend collects faults this way every few seconds."""
+
+    async def run():
+        call = asyncio.ensure_future(_transcribe(factory, _numbered(3_000 * RATE)))
+        while not call.done():
+            assert await factory.drain(0) == []
+            await asyncio.sleep(0)
+        assert len(factory._engine.names) == 30
+        return call.result()
+
+    assert asyncio.run(run()).processed_samples == 3_000 * RATE
 
 
 def test_drain_waits_for_the_windows_and_teardown_cancels_them(factory):

@@ -4,8 +4,8 @@
 A window is an ordinary request of the whole-file mode plus two cuts: the
 decoder starts from nothing at the window's first frame, its labels before the
 first cut are dropped and it ends at the second. The frames before the first cut
-bring the decoder to the state it would have had, so no state passes between
-windows.
+warm the decoder up before its kept labels begin. No state passes between
+windows, so its labels can differ from those of one pass over the whole file.
 
 The file can be a memory map of any length: a cut reads the two seconds around
 it, and nothing here reads more.
@@ -29,8 +29,8 @@ CONTEXT = 125
 MOVE = 12
 
 #: The request's ``extra_args`` key of the two cuts, ``{"first", "end"}`` in the
-#: input's frames. The value is a mapping because core's transcription route
-#: takes only strings, numbers and lists there, so no client can send one.
+#: input's frames. It is internal: core's transcription route answers a client
+#: that sends it with status 400 (``get_generation_prompt``).
 KEPT_FRAMES_KEY = "kept_frames"
 
 

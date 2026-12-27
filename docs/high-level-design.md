@@ -292,7 +292,8 @@ words after it, so each cut moves by up to 0.96 s, to the middle of the quietest
 **No state passes between windows.** Each window is an ordinary request, encoded and decoded with any others. Its
 `extra_args` name the first frame it keeps and the frame where it ends. The decoder starts from nothing at the
 window's first frame. Before the first kept frame it runs as always, but its labels are not stored, so those frames
-only bring it to the state it needs. The label IDs of all windows are joined and decoded to text once.
+only warm it up. This is an approximation: a window's labels can differ from those of one pass over the whole
+file. The label IDs of all windows are joined and decoded to text once.
 
 **Memory.** A file is not read whole. A window's samples are copied once core has admitted its request, and a cut
 reads the two seconds around it. At most eight windows are in the engine at a time, over all long files, which also
@@ -305,6 +306,10 @@ bounds what a short file waits for.
 **The end.** The result is the complete transcript or an error. When one window fails or is late, or the caller
 cancels, the factory ends the file's other windows. Before `transcribe_file` returns or raises, every generator is
 closed and the abort of each unfinished request is submitted. Core frees the slots when it processes those aborts.
+
+If the submission of an abort itself fails, core may keep that slot. The factory then logs the error, returns it
+from its next `drain` and refuses further windows, as the live mode's factory does with streams. The frontend
+answers such an error with an orderly restart of the server, which frees the slot.
 
 ## Limits
 

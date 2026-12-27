@@ -14,6 +14,7 @@ overlapping windows of ``whole_file_windows``, each one engine request.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 import uuid
 from contextlib import aclosing
@@ -21,12 +22,24 @@ from typing import Any
 
 import numpy as np
 from vllm.engine.protocol import StreamingInput
-from vllm.exceptions import MaxQueuedTokensError, QueueOverflowError
+from vllm.exceptions import (
+    EngineFaultedError,
+    MaxQueuedTokensError,
+    QueueOverflowError,
+)
 from vllm.sampling_params import RequestOutputKind, SamplingParams
-from vllm.v1.engine.exceptions import EngineDeadError, StreamAdmissionError
+from vllm.v1.engine.exceptions import (
+    EngineDeadError,
+    EngineGenerateError,
+    StreamAdmissionError,
+)
 from vllm_nemotron_asr_streaming.locales import default_locale
 from vllm_nemotron_asr_streaming.session.errors import SessionFailed, SessionRefused
-from vllm_nemotron_asr_streaming.session.factory import REQUEST_ERRORS
+from vllm_nemotron_asr_streaming.session.factory import (
+    ADMISSION_REFUSALS,
+    REQUEST_ERRORS,
+    RetirementUnestablishedError,
+)
 from vllm_nemotron_asr_streaming.session.segments import FileTranscript, SegmentReport
 
 from vllm_parakeet_unified.whole_file_config import (
@@ -35,6 +48,8 @@ from vllm_parakeet_unified.whole_file_config import (
     length_fault,
 )
 from vllm_parakeet_unified.whole_file_windows import Window, windows
+
+logger = logging.getLogger(__name__)
 
 NO_LIVE_STREAMS = (
     "a live stream is not supported for this model: the server transcribes "
@@ -67,6 +82,10 @@ class WholeFileSessionFactory:
         self._places = asyncio.Semaphore(MAX_WINDOWS)
         #: The engine requests that have not ended, one a window.
         self._requests: set[asyncio.Task[list[int]]] = set()
+        #: A request ended and may still hold its slot (:meth:`_settle`).
+        self._retirement_failed = False
+        #: What the next ``drain`` returns.
+        self._faults: list[BaseException] = []
 
     async def open(self, *, locale: str, **options: Any) -> Any:
         """Refuse the stream: no request reaches the engine."""
@@ -102,13 +121,22 @@ class WholeFileSessionFactory:
                 async with self._places:
                     parts[index] = await self._transcribe(samples, window)
 
+        caller = asyncio.current_task()
+        assert caller is not None
+        cancellations = caller.cancelling()
         failure: BaseException | None = None
         try:
             async with asyncio.TaskGroup() as group:
-                for _ in range(MAX_WINDOWS):
-                    group.create_task(work())
+                # Awaited here: Python 3.12's group cancels its caller when a task
+                # fails, and takes that back only if it was still in this block.
+                await asyncio.wait(
+                    [group.create_task(work()) for _ in range(MAX_WINDOWS)]
+                )
         except BaseExceptionGroup as failures:
             failure = failures.exceptions[0]
+        if caller.cancelling() > cancellations:
+            # The group reports a window's error before the caller's cancellation.
+            raise asyncio.CancelledError
         if failure is not None:
             raise failure
         labels: list[int] = []
@@ -156,6 +184,7 @@ class WholeFileSessionFactory:
         """One engine request, submitted again while the engine has no free
         slot. Core refuses a request for that reason only before it has admitted
         it, so no admitted window is sent twice."""
+        admitted = False
         params = SamplingParams(
             temperature=0,
             max_tokens=ROW_BOUND,
@@ -168,20 +197,29 @@ class WholeFileSessionFactory:
         async def inputs() -> Any:
             # Core reads the input after it has admitted the request, so a
             # refused one copies no audio.
+            nonlocal admitted
+            admitted = True
             audio = np.array(samples[window.start : window.stop])
             yield StreamingInput(prompt=file_prompt(audio, token))
 
         clock = asyncio.get_running_loop().time
         deadline, delay = clock() + WINDOW_SECONDS, FIRST_RETRY_SECONDS
         while True:
+            if self._retirement_failed:
+                raise SessionRefused(
+                    "retirement_failed",
+                    "an earlier request may still hold its slot; the server takes "
+                    "no long file until it restarts",
+                )
             labels: list[int] = []
-            reason = None
+            reason, finished = None, False
             name = f"window-{uuid.uuid4()}"
             try:
                 async with aclosing(
                     self._engine.generate(inputs(), params, name)
                 ) as outputs:
                     async for output in outputs:
+                        finished = output.finished
                         for completion in output.outputs:
                             labels += completion.token_ids
                             reason = completion.finish_reason
@@ -189,23 +227,67 @@ class WholeFileSessionFactory:
                                 raise SessionFailed(
                                     "abnormal_end", "a window failed in the engine"
                                 )
-            except StreamAdmissionError as error:
-                if error.reason != "active_limit" or clock() + delay >= deadline:
+                if not finished:
+                    raise RetirementUnestablishedError(f"{name} did not finish")
+            except BaseException as error:
+                self._settle(name, error, finished or _has_retired(error, admitted))
+                if (
+                    admitted
+                    or not isinstance(error, StreamAdmissionError)
+                    or error.reason != "active_limit"
+                    or clock() + delay >= deadline
+                ):
                     raise
-                await asyncio.sleep(delay)
-                delay = min(2 * delay, LONGEST_RETRY_SECONDS)
-                continue
-            if reason != "stop":
-                raise SessionFailed("abnormal_end", f"a window ended with {reason!r}")
-            return labels
+            else:
+                break
+            # Outside the handler, so that a cancellation here has no context.
+            await asyncio.sleep(delay)
+            delay = min(2 * delay, LONGEST_RETRY_SECONDS)
+        if reason != "stop":
+            raise SessionFailed("abnormal_end", f"a window ended with {reason!r}")
+        return labels
+
+    def _settle(self, name: str, error: BaseException, retired: bool) -> None:
+        """Log and keep the fault that a request's end leaves for ``drain``, as
+        the live mode's factory does: an error that no caller receives, or an end
+        after which core may still hold the slot, because the abort was not
+        submitted.
+
+        The second kind also refuses every later window. Nothing here can free
+        that slot. The frontend answers a fault from ``drain`` with an orderly
+        restart, which does, and until then each failed abort would take another
+        slot from the files that core's own route still serves."""
+        if self.closed:
+            return
+        if retired:
+            request = asyncio.current_task()
+            assert request is not None
+            # A request is cancelled only when no caller waits for its result.
+            if not request.cancelling() or isinstance(
+                error, (asyncio.CancelledError, SessionFailed, *ADMISSION_REFUSALS)
+            ):
+                return
+        else:
+            self._retirement_failed = True
+            if isinstance(error, asyncio.CancelledError):
+                error = RetirementUnestablishedError(
+                    f"{name}: the abort of the request was interrupted"
+                )
+        logger.warning("%s ended with a fault: %r", name, error, exc_info=error)
+        self._faults.append(error)
 
     async def drain(self, deadline: float) -> list[BaseException]:
-        """Wait for the windows in flight until ``deadline``. Their errors reach
-        the files' callers, so there is none to report."""
+        """Wait for the windows in flight until ``deadline``, and return each
+        fault (:meth:`_settle`) once.
+
+        A file still running can submit further windows meanwhile, and has to: the
+        frontend also calls this every few seconds while it serves. At shutdown it
+        cancels every file first, and a cancelled file submits none."""
         if self._requests:
             timeout = max(0.0, deadline - time.monotonic())
             await asyncio.wait(self._requests, timeout=timeout)
-        return []
+        faults, self._faults = self._faults, []
+        return faults
 
     def teardown_all(self) -> set[Any]:
         """Submit no more windows and cancel those in flight."""
@@ -231,9 +313,22 @@ async def _end(task: asyncio.Task[Any]) -> None:
         except asyncio.CancelledError as error:
             cancelled = error
     if not task.cancelled():
-        task.exception()
+        task.exception()  # ``_settle`` has kept it.
     if cancelled is not None:
         raise cancelled
+
+
+def _has_retired(error: BaseException, admitted: bool) -> bool:
+    """Whether ``error``, with which ``generate`` ended, shows that core has
+    ended the request or has its abort: the rule of the live mode's sessions. A
+    cancellation with a context interrupted something, perhaps the abort."""
+    if isinstance(error, asyncio.CancelledError):
+        return error.__context__ is None
+    if isinstance(error, (EngineDeadError, SessionFailed, *REQUEST_ERRORS)):
+        return True
+    if isinstance(error, EngineGenerateError):
+        return admitted
+    return not admitted and isinstance(error, (*ADMISSION_REFUSALS, EngineFaultedError))
 
 
 def _session_error(error: BaseException) -> BaseException:
@@ -246,6 +341,6 @@ def _session_error(error: BaseException) -> BaseException:
         return SessionFailed("engine_dead")
     if isinstance(error, REQUEST_ERRORS):
         return SessionFailed("rejected_input", str(error))
-    if isinstance(error, SessionFailed):
+    if isinstance(error, (SessionFailed, SessionRefused)):
         return error
     return SessionFailed("abnormal_end", f"a window failed: {error!r}")

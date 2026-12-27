@@ -66,7 +66,7 @@ from vllm_parakeet_unified.whole_file_config import (
     physical_frames,
     valid_frames,
 )
-from vllm_parakeet_unified.whole_file_windows import kept_frames
+from vllm_parakeet_unified.whole_file_windows import KEPT_FRAMES_KEY, kept_frames
 
 
 def slot_layout() -> StateLayout:
@@ -387,6 +387,8 @@ class ParakeetUnifiedWholeFileForRNNT(
                 f"language {stt_params.language!r} is not supported for this model: "
                 "it transcribes English"
             )
+        if KEPT_FRAMES_KEY in (getattr(stt_params, "extra_args", None) or {}):
+            raise ValueError(f"{KEPT_FRAMES_KEY} is not supported for this model")
         audio = np.asarray(stt_params.audio, dtype=np.float32)
         fault = length_fault(int(audio.shape[0]))
         if fault is not None:
