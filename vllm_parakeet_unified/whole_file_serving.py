@@ -6,7 +6,8 @@ placeholder token per physical encoder frame. Core schedules the input whole.
 ``embed_multimodal`` computes the features and encodes the file with full
 context, so the encoder's output fills the placeholders. ``forward`` decodes
 every file of the step and writes each transcript to the output ring as one row.
-Core ends the request once its input is closed.
+Core ends the request once its input is closed. A window of a longer file is a
+plain request (``whole_file_session``), which core ends with its row.
 
 Nothing of a file survives its step. The page exists so that core counts slots
 and never preempts a file.
@@ -14,8 +15,10 @@ and never preempts a file.
 
 from __future__ import annotations
 
+import math
+import time
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, ClassVar
 
 import torch
 from torch import nn
@@ -369,6 +372,11 @@ class ParakeetUnifiedWholeFileForRNNT(
 
     # ------------------------------------------------------------- requests
 
+    #: When core last prepared a file of its transcription service, by
+    #: ``time.monotonic``. The API process runs that service and the session
+    #: factory, which reads this to size its groups of windows.
+    last_file_at: ClassVar[float] = -math.inf
+
     @classmethod
     def get_generation_prompt(cls, stt_params: Any) -> Any:
         """One audio item and one placeholder token per physical frame."""
@@ -394,6 +402,7 @@ class ParakeetUnifiedWholeFileForRNNT(
         if fault is not None:
             raise ValueError(fault)
         token = int(stt_params.model_config.hf_config.audio_chunk_token_id)
+        ParakeetUnifiedWholeFileForRNNT.last_file_at = time.monotonic()
         return file_prompt(audio, token)
 
     @staticmethod

@@ -12,7 +12,9 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import math
 import shlex
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +34,9 @@ from vllm_nemotron_asr_streaming.session.errors import SessionRefused  # noqa: E
 from vllm_riva_frontend.lifecycle import RivaFrontendPlugin  # noqa: E402
 
 from vllm_parakeet_unified import whole_file_config as W  # noqa: E402
+from vllm_parakeet_unified.whole_file_serving import (  # noqa: E402
+    ParakeetUnifiedWholeFileForRNNT as Model,
+)
 
 try:
     import vllm.entrypoints.openai.responses.protocol  # noqa: F401
@@ -325,22 +330,46 @@ def _factory(server):
 
 
 # @spec OR-24
-def test_a_long_file_is_transcribed_beside_short_ones(server, model_dir, expected):
-    """Core's engine has four slots: it refuses some of the eight windows, and
-    they are submitted again. No route of this frontend leads here."""
+def test_an_ordinary_file_of_every_route_is_recorded(server, monkeypatch):
+    """The session factory reads the time in the same process. A refused file and
+    a window of a long one do not count."""
+    pcm = _pcm(16_000)
+    for send in (
+        lambda: _post(server, CORE, pcm).raise_for_status(),
+        lambda: _post(server, FRONTEND, pcm).raise_for_status(),
+        lambda: _recognize(server, pcm),
+    ):
+        monkeypatch.setattr(Model, "last_file_at", -math.inf)
+        before = time.monotonic()
+        send()
+        assert before <= Model.last_file_at <= time.monotonic()
+    monkeypatch.setattr(Model, "last_file_at", -math.inf)
+    assert _post(server, CORE, pcm, language="de").status_code == 400
+    audio = pcm.astype(np.float32) / 32768.0
+    server.run(_factory(server).transcribe_file(audio, locale="en-US"))
+    assert Model.last_file_at == -math.inf
+
+
+# @spec OR-24
+def test_a_long_file_is_transcribed_beside_short_ones(
+    server, model_dir, expected, monkeypatch
+):
+    """Core's engine has four slots: it queues some of the eight windows of a
+    group. No route of this frontend leads here."""
     from vllm_parakeet_unified.whole_file_windows import windows
 
     long = _pcm(1_050 * W.SAMPLE_RATE + 777, seed=8).astype(np.float32) / 32768.0
     short = _pcm(16_000, seed=9)
     factory = _factory(server)
     assert factory.supports_long_files
-    names: list[str] = []
+    monkeypatch.setattr(Model, "last_file_at", -math.inf)
+    in_flight: list[int] = []
 
-    def generate(inputs, params, name):
-        names.append(name)
-        return server.engine.generate(inputs, params, name)
+    def generate(prompt, params, name):
+        in_flight.append(len(factory._requests))
+        return server.engine.generate(prompt, params, name)
 
-    factory._engine = SimpleNamespace(generate=generate)
+    factory._engine = SimpleNamespace(generate=generate, abort=server.engine.abort)
 
     async def both():
         call = asyncio.ensure_future(factory.transcribe_file(long, locale="en-US"))
@@ -353,7 +382,8 @@ def test_a_long_file_is_transcribed_beside_short_ones(server, model_dir, expecte
     alone, labels = e.reference(model_dir), []
     found = list(windows(long))
     assert len(found) == 11
-    assert len(names) > len(found) + 1, "no window was refused"
+    assert len(in_flight) == len(found) + 1, "each window is sent once"
+    assert max(in_flight) >= 8, "no window was queued"
     for window in found:
         audio = long[window.start : window.stop]
         labels += alone(audio, window.first, window.end)
@@ -364,9 +394,10 @@ def test_a_long_file_is_transcribed_beside_short_ones(server, model_dir, expecte
 
 
 # @spec OR-24
-def test_a_cancelled_long_file_leaves_the_engine_s_slots(server, expected):
+def test_a_cancelled_long_file_leaves_the_engine_s_slots(server, expected, monkeypatch):
     factory = _factory(server)
     long = np.zeros(1_050 * W.SAMPLE_RATE, np.float32)
+    monkeypatch.setattr(Model, "last_file_at", -math.inf)
 
     async def cancelled():
         call = asyncio.ensure_future(factory.transcribe_file(long, locale="en-US"))
