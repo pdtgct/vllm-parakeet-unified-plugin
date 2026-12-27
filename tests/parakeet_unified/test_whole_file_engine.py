@@ -25,6 +25,7 @@ from vllm_nemotron_asr_streaming.nemotron_asr import (  # noqa: E402
 
 from vllm_parakeet_unified import whole_file_config as W  # noqa: E402
 from vllm_parakeet_unified import whole_file_serving as S  # noqa: E402
+from vllm_parakeet_unified.whole_file_windows import KEPT_FRAMES_KEY  # noqa: E402
 
 SAMPLES = (16_000, 40_000, 5_000, 90_000, 161_120, 12_345, 33_000)
 
@@ -60,11 +61,16 @@ def engine(model_dir, monkeypatch):
         one.engine_core.shutdown()
 
 
-def _add(engine, name: str, audio: np.ndarray) -> None:
+def _add(engine, name: str, audio: np.ndarray, extra_args=None) -> None:
     engine.add_request(
         name,
         e.file_prompt(engine.vllm_config, audio),
-        SamplingParams(temperature=0, max_tokens=W.ROW_BOUND, detokenize=False),
+        SamplingParams(
+            temperature=0,
+            max_tokens=W.ROW_BOUND,
+            detokenize=False,
+            extra_args=extra_args,
+        ),
     )
 
 
@@ -150,6 +156,57 @@ def test_two_steps_are_in_flight_with_async_scheduling(engine, alone):
     ]
     assert ended["first"][0] == alone(first)
     assert ended["second"][0] == alone(second)
+
+
+# ------------------------------------------------------------------ windows
+
+
+def _kept(first, end):
+    return {KEPT_FRAMES_KEY: {"first": first, "end": end}}
+
+
+def test_windows_and_ordinary_files_share_a_step(engine, alone):
+    """A request's cuts change its own row only, and its slot's next file keeps
+    every label."""
+    served = engine(max_num_seqs=8)
+    plain = {str(n): _audio(n, seed=n) for n in SAMPLES[:4]}
+    window = _audio(90_000, seed=9)
+    cuts = {"head": (0, 20), "middle": (20, 51), "tail": (51, 71)}
+    assert W.valid_frames(len(window)) == 71
+    for _ in range(2):
+        for name, audio in plain.items():
+            _add(served, name, audio)
+        for name, (first, end) in cuts.items():
+            _add(served, name, window, _kept(first, end))
+        ended = _finish(served)
+        assert {reason for _, reason in ended.values()} == {"stop"}
+        for name, audio in plain.items():
+            assert ended[name][0] == alone(audio)
+        for name, (first, end) in cuts.items():
+            assert ended[name][0] == alone(window, first, end) != []
+        parts = [label for name in cuts for label in ended[name][0]]
+        assert parts == alone(window)
+    assert [len(ids) for ids, _ in _worker(served).steps] == [7, 7]
+
+
+def test_the_returned_width_is_that_of_the_kept_frames(engine):
+    served = engine(max_num_seqs=1)
+    _add(served, "a", _audio(90_000), _kept(20, 51))
+    _finish(served)
+    assert [width for _, width in _worker(served).steps] == [310]
+
+
+@pytest.mark.parametrize(
+    "cuts", [{"first": 5, "end": 72}, {"first": 5, "end": 5}, {"end": 5}, [5, 9], None]
+)
+def test_malformed_cuts_fail_their_row_alone(engine, alone, cuts):
+    served = engine(max_num_seqs=2)
+    good = _audio(30_000, 1)
+    _add(served, "good", good)
+    _add(served, "bad", _audio(90_000), {KEPT_FRAMES_KEY: cuts})
+    ended = _finish(served)
+    assert ended == {"good": (alone(good), "stop"), "bad": ([], "error")}
+    assert _free_slots(served) == 2
 
 
 # ------------------------------------------------------------------- aborts

@@ -159,7 +159,12 @@ def file_audio(spec: dict[str, Any]) -> np.ndarray:
     return np.resize(joined, int(spec.get("samples", len(joined))))
 
 
-async def transcribe_file(engine: Any, samples: np.ndarray, request_id: str) -> dict:
+async def transcribe_file(
+    engine: Any,
+    samples: np.ndarray,
+    request_id: str,
+    extra_args: dict[str, Any] | None = None,
+) -> dict:
     """One file as core's transcription route sends it: its token IDs, text
     and finish reason."""
     from vllm.sampling_params import RequestOutputKind, SamplingParams
@@ -167,7 +172,10 @@ async def transcribe_file(engine: Any, samples: np.ndarray, request_id: str) -> 
     from vllm_parakeet_unified.whole_file_config import ROW_BOUND
 
     params = SamplingParams(
-        temperature=0, max_tokens=ROW_BOUND, output_kind=RequestOutputKind.FINAL_ONLY
+        temperature=0,
+        max_tokens=ROW_BOUND,
+        output_kind=RequestOutputKind.FINAL_ONLY,
+        extra_args=extra_args,
     )
     result: dict[str, Any] = {"token_ids": [], "text": "", "finish_reason": None}
     async for out in engine.generate(file_prompt(engine, samples), params, request_id):

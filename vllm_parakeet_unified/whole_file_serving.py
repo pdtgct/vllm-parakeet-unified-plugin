@@ -60,11 +60,13 @@ from vllm_parakeet_unified.whole_file_config import (
     ROW_BOUND,
     bucket_samples,
     engine_errors,
+    file_prompt,
     length_fault,
     max_batch_rows,
     physical_frames,
     valid_frames,
 )
+from vllm_parakeet_unified.whole_file_windows import KEPT_FRAMES_KEY, kept_frames
 
 
 def slot_layout() -> StateLayout:
@@ -151,6 +153,12 @@ def file_samples(features: Sequence[Any]) -> int:
     return int(features[0].data["audio"].data.shape[0])
 
 
+def _kept_frames(metadata: Any, features: Sequence[Any]) -> tuple[int, int] | None:
+    params = getattr(metadata, "sampling_params", None)
+    valid = valid_frames(file_samples(features))
+    return kept_frames(getattr(params, "extra_args", None), valid)
+
+
 # ------------------------------------------------------------- model state
 
 
@@ -205,8 +213,8 @@ class WholeFileModelState(NemotronASRModelState):
         self, input_batch: Any, scheduled_encoder_inputs: dict[str, list[int]]
     ) -> _Screen | None:
         """Classify a real step's rows before the encoder runs: the rows that
-        fail, each clean row's sample count (as its header) and the encoder
-        inputs that can run. ``None`` for a dummy step."""
+        fail, each clean row's header (its first kept frame and the end of its
+        decoding) and the encoder inputs that can run. ``None`` for a dummy step."""
         req_ids = tuple(input_batch.req_ids)
         if any(r not in self._requests for r in req_ids):
             return None
@@ -232,20 +240,21 @@ class WholeFileModelState(NemotronASRModelState):
                 or start != 0
                 or count != physical_frames(file_samples(features))
                 or not self.model.request_options_supported(record.metadata)
+                or (kept := _kept_frames(record.metadata, features)) is None
             ):
                 failed.add(req_id)
                 continue
-            headers[req_id] = (file_samples(features),)
+            headers[req_id] = kept
         return _Screen(input_batch, frozenset(failed), headers, encoder_inputs=runnable)
 
     def custom_sampler(self, sampler: Any) -> tuple[Any, Any] | None:
         return WholeFileSampler(sampler, lambda: self._ring, self._label_width), None
 
     def _label_width(self) -> int:
-        """Ten labels in each valid frame of the step's longest file."""
+        """Ten labels in each kept frame of the step's longest file."""
         snapshot = self._snapshot
         headers = {} if snapshot is None else snapshot.stream_headers
-        frames = [valid_frames(int(samples)) for (samples,) in headers.values()]
+        frames = [int(end - first) for first, end in headers.values()]
         return max(LABELS_PER_FRAME * max(frames, default=0), 1)
 
     def get_supported_generation_tasks(self) -> tuple[Any, ...]:
@@ -378,15 +387,14 @@ class ParakeetUnifiedWholeFileForRNNT(
                 f"language {stt_params.language!r} is not supported for this model: "
                 "it transcribes English"
             )
+        if KEPT_FRAMES_KEY in (getattr(stt_params, "extra_args", None) or {}):
+            raise ValueError(f"{KEPT_FRAMES_KEY} is not supported for this model")
         audio = np.asarray(stt_params.audio, dtype=np.float32)
         fault = length_fault(int(audio.shape[0]))
         if fault is not None:
             raise ValueError(fault)
         token = int(stt_params.model_config.hf_config.audio_chunk_token_id)
-        return {
-            "prompt_token_ids": [token] * physical_frames(int(audio.shape[0])),
-            "multi_modal_data": {"audio": audio},
-        }
+        return file_prompt(audio, token)
 
     @staticmethod
     def request_options_supported(metadata: Any) -> bool:
@@ -540,26 +548,25 @@ class ParakeetUnifiedWholeFileForRNNT(
         if all(r in failed for r in req_ids):
             write_rejected_rows(slot, rows)
             return
-        lengths = [
-            0 if r in failed else valid_frames(int(projection.stream_headers[r][0]))
-            for r in req_ids
-        ]
+        headers = projection.stream_headers
+        kept = [(0, 0) if r in failed else headers[r] for r in req_ids]
+        firsts, lengths = zip(*kept, strict=True)
         offsets, total = [], 0
         for count in projection.input_batch.num_scheduled_tokens:
             offsets.append(total)
             total += int(count)
         host = torch.tensor(
-            [offsets, lengths, [r in failed for r in req_ids]], dtype=torch.long
+            [offsets, lengths, firsts, [r in failed for r in req_ids]], dtype=torch.long
         )
         device = inputs_embeds.device
         if device.type == "cuda":
             placed = host.pin_memory().to(device, non_blocking=True)
         else:
             placed = host.to(device)
-        decoder = self._graphs.decode(inputs_embeds[:total], placed[0], placed[1])
-        width = LABELS_PER_FRAME * max(lengths)
+        decoder = self._graphs.decode(inputs_embeds[:total], *placed[:3])
+        width = LABELS_PER_FRAME * max(end - first for first, end in kept)
         slot.labels[:rows, :width] = decoder.labels[:rows, :width].to(slot.labels.dtype)
-        bad = ~decoder.finite[:rows] | placed[2].bool()
+        bad = ~decoder.finite[:rows] | placed[3].bool()
         slot.num_sampled[:rows] = torch.where(bad, 0, decoder.count[:rows]).to(
             slot.num_sampled.dtype
         )

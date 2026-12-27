@@ -23,7 +23,8 @@ The child reads a JSON request and writes a JSON reply:
   ``{"id", "audio", "realtime": true}``, fed on core's realtime path
   (``served_clients.transcribe_stream``), or ``{"id", "audio", "whole_file":
   true}``, one request of the whole-file architecture
-  (``served_clients.file_audio``), whose phase core holds until its last file is
+  (``served_clients.file_audio``) with the stream's ``"extra_args"`` if it has
+  any, whose phase core holds until its last file is
   queued, in order, if its streams have ``"held": true``; ``reads["streams"]``
   holds each stream's result by ID; a stream with a ``"failure"`` entry
   ``{"changed_call", "geometry", "calls"}`` sends only its first ``calls``
@@ -191,7 +192,9 @@ async def _run_streams(llm: Any, phases: Any, reply: dict[str, Any]) -> None:
     async def run(spec: dict[str, Any]) -> Any:
         if spec.get("whole_file"):
             audio = served_clients.file_audio(spec)
-            return await served_clients.transcribe_file(llm, audio, spec["id"])
+            return await served_clients.transcribe_file(
+                llm, audio, spec["id"], spec.get("extra_args")
+            )
         samples = samples_of(spec)
         if spec.get("realtime"):
             from vllm_parakeet_unified.serving_model import (

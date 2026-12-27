@@ -65,7 +65,7 @@ def create_session_factory(engine_client: Any, model_config: Any):
     if architecture == WHOLE_FILE_ARCHITECTURE:
         from .whole_file_session import WholeFileSessionFactory
 
-        return WholeFileSessionFactory(model_config.hf_config)
+        return WholeFileSessionFactory(engine_client, model_config)
     if architecture != ARCHITECTURE:
         return None
     from vllm_nemotron_asr_streaming.session.factory import build_session_factory

@@ -9,11 +9,13 @@ frontend release after v0.5.0rc2 and skip on an earlier one."""
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import shlex
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -26,6 +28,7 @@ sf = pytest.importorskip("soundfile")
 import grpc  # noqa: E402
 from support import whole_file_engine as e  # noqa: E402
 from support import whole_file_server as s  # noqa: E402
+from vllm_nemotron_asr_streaming.session.errors import SessionRefused  # noqa: E402
 from vllm_riva_frontend.lifecycle import RivaFrontendPlugin  # noqa: E402
 
 from vllm_parakeet_unified import whole_file_config as W  # noqa: E402
@@ -241,8 +244,10 @@ def test_files_sent_at_once_keep_their_own_transcripts(server, expected):
         ({"prompt": "names"}, "prompt"),
         ({"hotwords": "names"}, "hotwords"),
         ({"response_format": "verbose_json"}, "verbose_json"),
+        ({"vllm_xargs": '{"kept_frames": [0, 4]}'}, "kept_frames"),
+        ({"vllm_xargs": '{"kept_frames": {"first": 0, "end": 4}}'}, "kept_frames"),
     ],
-    ids=["language", "prompt", "hotwords", "timestamps"],
+    ids=["language", "prompt", "hotwords", "timestamps", "cuts", "cuts-mapping"],
 )
 def test_core_s_route_refuses_what_the_model_lacks(server, fields, words):
     reply = _post(server, CORE, _pcm(16_000), **fields)
@@ -305,15 +310,113 @@ def test_live_streams_are_refused_and_files_still_served(server, expected):
 def test_the_session_factory_opens_no_live_stream(server):
     from vllm_nemotron_asr_streaming.session.errors import SessionRefused
 
-    from vllm_parakeet_unified import create_session_factory
-
-    engine = server.engine
-    factory = create_session_factory(engine, engine.model_config)
+    factory = _factory(server)
     assert factory.locales == {"en-US"}
     assert factory.default_locale == "en-US"
     assert getattr(factory, "supports_transcribe_file", False) is False
     with pytest.raises(SessionRefused, match="is not supported for this model"):
         server.run(factory.open(locale="en-US"))
+
+
+def _factory(server):
+    from vllm_parakeet_unified import create_session_factory
+
+    return create_session_factory(server.engine, server.engine.model_config)
+
+
+# @spec OR-24
+def test_a_long_file_is_transcribed_beside_short_ones(server, model_dir, expected):
+    """Core's engine has four slots: it refuses some of the eight windows, and
+    they are submitted again. No route of this frontend leads here."""
+    from vllm_parakeet_unified.whole_file_windows import windows
+
+    long = _pcm(1_050 * W.SAMPLE_RATE + 777, seed=8).astype(np.float32) / 32768.0
+    short = _pcm(16_000, seed=9)
+    factory = _factory(server)
+    assert factory.supports_long_files
+    names: list[str] = []
+
+    def generate(inputs, params, name):
+        names.append(name)
+        return server.engine.generate(inputs, params, name)
+
+    factory._engine = SimpleNamespace(generate=generate)
+
+    async def both():
+        call = asyncio.ensure_future(factory.transcribe_file(long, locale="en-US"))
+        audio = short.astype(np.float32) / 32768.0
+        done = await factory.transcribe_file(audio, locale="en-US")
+        return done.text, (await call)
+
+    text, done = server.run(both(), timeout=600)
+    assert text.strip() == expected(short)
+    alone, labels = e.reference(model_dir), []
+    found = list(windows(long))
+    assert len(found) == 11
+    assert len(names) > len(found) + 1, "no window was refused"
+    for window in found:
+        audio = long[window.start : window.stop]
+        labels += alone(audio, window.first, window.end)
+    tokenizer = server.engine.renderer.get_tokenizer()
+    assert labels
+    assert done.text == tokenizer.decode(labels, skip_special_tokens=True)
+    assert done.processed_samples == len(long)
+
+
+# @spec OR-24
+def test_a_cancelled_long_file_leaves_the_engine_s_slots(server, expected):
+    factory = _factory(server)
+    long = np.zeros(1_050 * W.SAMPLE_RATE, np.float32)
+
+    async def cancelled():
+        call = asyncio.ensure_future(factory.transcribe_file(long, locale="en-US"))
+        await asyncio.sleep(1)
+        for _ in range(3):
+            call.cancel()
+            await asyncio.sleep(0)
+        await asyncio.wait({call})
+        assert call.cancelled() and not factory._requests
+        assert await factory.drain(0) == []
+        assert server.engine.output_processor.get_num_unfinished_requests() == 0
+        # Every slot takes a file again.
+        pcm = _pcm(16_000, seed=5)
+        audio = pcm.astype(np.float32) / 32768.0
+        calls = [factory.transcribe_file(audio, locale="en-US") for _ in range(4)]
+        return pcm, await asyncio.gather(*calls)
+
+    pcm, done = server.run(cancelled())
+    assert {d.text.strip() for d in done} == {expected(pcm)}
+
+
+# @spec OR-24
+def test_an_abort_that_fails_reaches_drain(server, expected, monkeypatch):
+    """Core's own cancellation path. The abort is sent here before it fails, so
+    that the server of the other tests keeps its slots."""
+    factory, abort = _factory(server), server.engine.abort
+    failed = RuntimeError("the abort was not sent")
+
+    async def fails(*args, **kwargs):
+        await abort(*args, **kwargs)
+        raise failed
+
+    async def cancelled():
+        long = np.zeros(1_050 * W.SAMPLE_RATE, np.float32)
+        call = asyncio.ensure_future(factory.transcribe_file(long, locale="en-US"))
+        await asyncio.sleep(1)
+        monkeypatch.setattr(server.engine, "abort", fails)
+        call.cancel()
+        await asyncio.wait({call})
+        monkeypatch.undo()
+        assert call.cancelled()
+        faults = await factory.drain(0)
+        assert faults and set(faults) == {failed}
+        with pytest.raises(SessionRefused) as refused:
+            await factory.transcribe_file(long[:16_000], locale="en-US")
+        assert refused.value.reason == "retirement_failed"
+
+    server.run(cancelled())
+    pcm = _pcm(16_000, seed=7)
+    assert _recognize(server, pcm) == expected(pcm)
 
 
 # @spec OR-22

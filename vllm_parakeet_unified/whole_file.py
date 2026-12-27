@@ -112,6 +112,8 @@ class FileDecoder:
 
         self.offset = integers()
         self.length = integers()
+        #: The first frame whose labels are returned.
+        self.first = integers()
         self.frame = integers()
         self.symbols = integers()
         self.count = integers()
@@ -130,17 +132,25 @@ class FileDecoder:
 
     @torch.no_grad()
     def load(
-        self, frames: torch.Tensor, offset: torch.Tensor, length: torch.Tensor
+        self,
+        frames: torch.Tensor,
+        offset: torch.Tensor,
+        length: torch.Tensor,
+        first: torch.Tensor | None = None,
     ) -> None:
         """Place a step: row ``i`` decodes ``length[i]`` of the packed
-        ``frames`` from ``offset[i]``. Rows past the given ones are empty."""
+        ``frames`` from ``offset[i]`` and returns the labels of its frames from
+        ``first[i]`` (by default all). Rows past the given ones are empty."""
         given = int(offset.shape[0])
         joint = self.core.joint
         self.projected[: frames.shape[0]] = joint.enc(frames.to(self.projected.dtype))
         self.offset.zero_()
         self.length.zero_()
+        self.first.zero_()
         self.offset[:given] = offset
         self.length[:given] = length
+        if first is not None:
+            self.first[:given] = first
         self.reset()
 
     @torch.no_grad()
@@ -166,7 +176,7 @@ class FileDecoder:
         """One joint evaluation per row. A label stays on the frame, up to ten;
         a blank or the tenth label moves the row to its next frame. A finished
         row changes nothing. A row whose logits are not finite is marked and
-        ends."""
+        ends. A label before the row's first returned frame is only not stored."""
         joint = self.core.joint
         active = self.frame < self.length
         at = (self.offset + self.frame).clamp(max=self.projected.shape[0] - 1)
@@ -177,17 +187,18 @@ class FileDecoder:
         label = logits.argmax(dim=-1)
         finite = torch.isfinite(logits).all(dim=-1) | ~active
         emit = active & finite & (label != self.blank)
+        kept = emit & (self.frame >= self.first)
         slot = self.count.clamp(max=self.labels.shape[1] - 1).unsqueeze(1)
         self.labels.scatter_(
             1,
             slot,
             torch.where(
-                emit.unsqueeze(1),
+                kept.unsqueeze(1),
                 label.unsqueeze(1).to(torch.int32),
                 self.labels.gather(1, slot),
             ),
         )
-        self.count.add_(emit.long())
+        self.count.add_(kept.long())
         self.symbols.add_(emit.long())
         advance = active & (~emit | (self.symbols >= LABELS_PER_FRAME))
         self.symbols.masked_fill_(advance, 0)

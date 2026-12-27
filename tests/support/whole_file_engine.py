@@ -80,7 +80,9 @@ def write_model_dir(path: Path) -> Path:
 
 
 def reference(model_dir: Path) -> Any:
-    """``labels(audio)`` of a file on its own, from the single-row decoder."""
+    """``labels(audio)`` of a file on its own, from the single-row decoder.
+    ``labels(audio, first, end)`` ends at the frame ``end`` and leaves out the
+    labels of the frames before ``first``."""
     from vllm_nemotron_asr_streaming.nemotron_asr.rnnt import (
         DecodeState,
         greedy_decode_chunk,
@@ -93,18 +95,21 @@ def reference(model_dir: Path) -> Any:
     shape = (core.cfg.pred_layers, 1, core.cfg.pred_hidden)
 
     @torch.inference_mode()
-    def labels(audio: np.ndarray) -> list[int]:
+    def labels(audio: np.ndarray, first: int = 0, end: int | None = None) -> list[int]:
         (frames,) = encode_files(core, [torch.from_numpy(audio)])
         state = DecodeState(
             torch.zeros(shape), torch.zeros(shape), torch.tensor([core.cfg.blank_id])
         )
-        return greedy_decode_chunk(
-            frames[: valid_frames(len(audio))],
+        emitted: list[int] = []
+        found, _ = greedy_decode_chunk(
+            frames[: valid_frames(len(audio)) if end is None else end],
             core.predictor,
             core.joint,
             state,
             max_symbols=core.cfg.max_symbols,
-        )[0]
+            frames=emitted,
+        )
+        return [label for label, at in zip(found, emitted, strict=True) if at >= first]
 
     return labels
 
