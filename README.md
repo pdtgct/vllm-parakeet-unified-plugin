@@ -25,7 +25,7 @@ registration stops with an error that names what is missing.
 | --- | --- |
 | vLLM core | [`pdtgct/vllm`](https://github.com/pdtgct/vllm), branch `stage2-d4-token-values-20261214`, commit `fab1cba8362a36f888c1fccd2c4e9f6c5b881782`. It is based on upstream commit `842f74fa8dff2c6792bd68b021c92d8fbf2b93bc`, whose precompiled wheel (variant `cu132`) it installs over. |
 | [Nemotron streaming plugin](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin) | The commit in this package's `pyproject.toml`. pip installs it as a dependency. This package uses its RNN-T decoder, state layer and session code. |
-| [`vllm-riva-frontend`](https://github.com/pdtgct/vllm-riva-frontend) | v0.5.0rc4, commit `6ffa194e1e20ce5c407f1e44c5c1371f06d04280`. Needed only for the Riva endpoints. |
+| [`vllm-riva-frontend`](https://github.com/pdtgct/vllm-riva-frontend) | v0.5.0rc4, commit `7cc82820733ff29a67ea1ccc4136ada9689a7ad5`. Needed only for the Riva endpoints. |
 
 ## Quick start
 
@@ -60,7 +60,7 @@ server does not start.
 3. For the Riva endpoints, install the frontend:
 
    ```bash
-   pip install "git+https://github.com/pdtgct/vllm-riva-frontend.git@6ffa194e1e20ce5c407f1e44c5c1371f06d04280"
+   pip install "git+https://github.com/pdtgct/vllm-riva-frontend.git@7cc82820733ff29a67ea1ccc4136ada9689a7ad5"
    ```
 
 Neither plugin is on PyPI, which does not accept a package with a direct git dependency.

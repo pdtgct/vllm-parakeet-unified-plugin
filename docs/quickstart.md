@@ -172,7 +172,7 @@ WebSocket and a file route to the same server process. Stop the server, install 
 environment, and serve with both plugins listed:
 
 ```bash
-pip install "git+https://github.com/pdtgct/vllm-riva-frontend.git@6ffa194e1e20ce5c407f1e44c5c1371f06d04280"
+pip install "git+https://github.com/pdtgct/vllm-riva-frontend.git@7cc82820733ff29a67ea1ccc4136ada9689a7ad5"
 
 VLLM_PLUGINS=parakeet_unified,riva_frontend \
 vllm serve ./parakeet-unified-converted \
@@ -342,9 +342,11 @@ each also as an environment variable.
 
 ## What has been checked
 
-Every command of steps 1 to 7 ran as written on one A40 for v0.1.0rc3, in an empty environment, except the `ffmpeg` example and
-the plugin's version, which was the release's commit because the tag did not exist yet. All five clients returned the
-clip's words ([evidence](evidence.md#the-quick-start-on-an-a40)). The install took five minutes, the first live server start
+Every command of steps 1 to 7 ran as written on one A40 for v0.1.0rc4, in an empty environment, with three exceptions: the
+`ffmpeg` example, the commands that name another directory for long recordings, and the plugin's version, which was a commit because
+the tag did not exist yet. Every client returned the clip's words, and a recording of 15 minutes came back complete.
+That run had an earlier commit of the frontend, whose log lacked the line `long files are on`; the commit installed here
+prints it ([evidence](evidence.md#the-quick-start-on-an-a40)). The install took five minutes, the first live server start
 three and a half, the second under two, and the first start for whole files 15.
 
 With step 3's options, an earlier commit served 40 real-time streams over `/v1/realtime` on one A40, with 95% of
@@ -358,7 +360,7 @@ For the speed and accuracy in step 7, the server ran on one A40 with that step's
 routes transcribed LibriSpeech test-clean there, called by a benchmark client
 ([evidence](evidence.md#the-whole-file-mode-on-an-a40)). That server had 66 engine slots. v0.1.0rc4 raises them to 82 for
 longer recordings, which were measured with step 7's numbers
-([evidence](evidence.md#files-above-vllms-limits-on-an-a40)). The other commands of steps 1 to 7 did not run again for it.
+([evidence](evidence.md#files-above-vllms-limits-on-an-a40)).
 
 ## Next
 

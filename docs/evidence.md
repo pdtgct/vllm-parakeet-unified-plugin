@@ -32,7 +32,7 @@ The check IDs are defined in the
 | [Whole files](#whole-files-on-an-a40) with the live server: speed and accuracy | A40 | this repository, `34f558e` (v0.1.0rc2) |
 | [The whole-file mode](#the-whole-file-mode-on-an-a40): OR-23, speed and accuracy | A40 | this repository, `abdbdc9`; v0.1.0rc3 has the same package code |
 | [Files above vLLM's limits](#files-above-vllms-limits-on-an-a40): accuracy, speed, memory and the wait of short files | A40 | this repository, `5822c80`, and `65bf397` for the GPU tests; v0.1.0rc4 has the package code of `5822c80` |
-| [The quick start](#the-quick-start-on-an-a40): its commands as written | A40 | this repository, `51de357`; v0.1.0rc3 has the same package code |
+| [The quick start](#the-quick-start-on-an-a40): its commands as written | A40 | this repository, `7f8eb40`; v0.1.0rc4 has the same package code |
 
 The speech clips are utterances of [LibriSpeech](https://www.openslr.org/12) test-clean (CC BY 4.0). The references come from NeMo
 `fa60262c18` and checkpoint `nvidia/parakeet-unified-en-0.6b` revision `fe53cd88` (SHA-256
@@ -348,28 +348,35 @@ This is one server start on one GPU, with one kind of speech. The run logs are n
 
 ## The quick start on an A40
 
-One run on 2026-12-26 (UTC) of the [quick start](quickstart.md)'s commands at `51de357`, cut from the page by a script and
+One run on 2026-12-27 (UTC) of the [quick start](quickstart.md)'s commands at `7f8eb40`, cut from the page by a script and
 run in an empty directory, a new home directory and new virtual environments. Two things differed from the page: the
-plugin's reference `@v0.1.0rc3` was replaced by the commit, because the tag did not exist yet, and `sample.wav` was a
-LibriSpeech test-clean clip that was already 16 kHz mono.
+plugin's reference `@v0.1.0rc4` was replaced by the commit, because the tag did not exist yet, and `sample.wav` was a
+LibriSpeech test-clean clip that was already 16 kHz mono. `meeting.wav` was that clip, repeated to 908 s and 29 MB.
 
 | Step | Result | Seconds |
 | --- | --- | --- |
-| 1. Install the vLLM build and the plugin | done | 287 |
-| 2. Download and convert the checkpoint | done | 12 |
-| 3. Serve with `--max-num-seqs 128` | ready | 220 |
-| 4. Check the server | healthy, model listed | 2 |
+| 1. Install the vLLM build and the plugin | done | 295 |
+| 2. Download and convert the checkpoint | done | 14 |
+| 3. Serve with `--max-num-seqs 128` | ready | 215 |
+| 4. Check the server | healthy, model listed | 1 |
 | 5. Stream the file over `/v1/realtime` | the clip's 28 words, no error | 12 |
-| 6. Install the frontend and serve with both plugins | ready, both checks | 105 |
-| 6. Stream the file with NVIDIA's `transcribe_file.py` | the clip's 28 words | 17 |
-| 7. Serve whole files, first start | ready, both checks | 918 |
+| 6. Install the frontend and serve with both plugins | ready, both checks | 100 |
+| 6. Stream the file with NVIDIA's `transcribe_file.py` | the clip's 28 words | 18 |
+| 7. Serve whole files, first start | ready, both checks | 908 |
 | 7. Send the file with NVIDIA's `transcribe_file_offline.py` | the clip's 28 words | 1 |
 | 7. Send it to the frontend's file route | the same transcript | 1 |
 | 7. Send it to vLLM's file route | the same transcript | 1 |
+| 7. Check the server's log for `long files are on` | **the line was missing** | 0 |
+| 7. Send `meeting.wav` to the frontend's file route | all 2,436 words | 7 |
+| 7. Start the server again with long recordings turned off | ready | 126 |
+| 7. Send `meeting.wav` again | refused with code 400 | 1 |
+
+The run had frontend commit `6ffa194`, whose INFO lines did not reach the server's log. The commit that this page installs,
+`7cc8282`, corrects that, and the frontend's tests check it with vLLM's own logging configuration.
 
 Words are compared without case and punctuation. The whole-file mode writes "flour fattened sauce," where the live mode writes
-"flour-fattened sauce". This checks that the page works for one clip, one request at a time. An earlier run of steps 1 to 6 at
-v0.1.0rc2's code passed too. The run logs are not public.
+"flour-fattened sauce". This checks that the page works for one clip, one request at a time. Earlier runs passed too: steps 1 to 6 at
+v0.1.0rc2's code, and steps 1 to 7, without the long recording, at v0.1.0rc3's. The run logs are not public.
 
 ## Session conformance on CPU
 
