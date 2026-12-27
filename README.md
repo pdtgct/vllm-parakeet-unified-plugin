@@ -8,7 +8,7 @@ English RNN-T speech recognition model. A server runs one of two modes:
   between engine steps.
 - **whole files**: each file is encoded once with full context, and many files are decoded together.
 
-**Status: pre-release (`0.1.0rc3`).** It needs a vLLM core build that no vLLM release contains; see
+**Status: pre-release (`0.1.0rc4`).** It needs a vLLM core build that no vLLM release contains; see
 [Requirements](#requirements). The GPU tests and the server
 have run on one A40; [docs/evidence.md](docs/evidence.md) says what was measured.
 
@@ -25,7 +25,7 @@ registration stops with an error that names what is missing.
 | --- | --- |
 | vLLM core | [`pdtgct/vllm`](https://github.com/pdtgct/vllm), branch `stage2-d4-token-values-20261214`, commit `fab1cba8362a36f888c1fccd2c4e9f6c5b881782`. It is based on upstream commit `842f74fa8dff2c6792bd68b021c92d8fbf2b93bc`, whose precompiled wheel (variant `cu132`) it installs over. |
 | [Nemotron streaming plugin](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin) | The commit in this package's `pyproject.toml`. pip installs it as a dependency. This package uses its RNN-T decoder, state layer and session code. |
-| [`vllm-riva-frontend`](https://github.com/pdtgct/vllm-riva-frontend) | v0.5.0rc3, commit `e288a77acd3d94425b5af732458d931d36a326b4`. Needed only for the Riva endpoints. |
+| [`vllm-riva-frontend`](https://github.com/pdtgct/vllm-riva-frontend) | v0.5.0rc4, commit `6ffa194e1e20ce5c407f1e44c5c1371f06d04280`. Needed only for the Riva endpoints. |
 
 ## Quick start
 
@@ -54,13 +54,13 @@ server does not start.
 2. Install this plugin. pip also installs the Nemotron streaming plugin at the pinned commit:
 
    ```bash
-   pip install "git+https://github.com/pdtgct/vllm-parakeet-unified-plugin.git@v0.1.0rc3"
+   pip install "git+https://github.com/pdtgct/vllm-parakeet-unified-plugin.git@v0.1.0rc4"
    ```
 
 3. For the Riva endpoints, install the frontend:
 
    ```bash
-   pip install "git+https://github.com/pdtgct/vllm-riva-frontend.git@e288a77acd3d94425b5af732458d931d36a326b4"
+   pip install "git+https://github.com/pdtgct/vllm-riva-frontend.git@6ffa194e1e20ce5c407f1e44c5c1371f06d04280"
    ```
 
 Neither plugin is on PyPI, which does not accept a package with a direct git dependency.
@@ -108,7 +108,9 @@ list. The Riva frontend's README gives the endpoints and the options that enable
 directory in the whole-file mode. The [quick start](docs/quickstart.md#7-transcribe-whole-files) has the
 complete command, whose other numbers this mode needs too. A file reaches it through core's
 `POST /v1/audio/transcriptions` or through the frontend's `Recognize` and
-`POST /plugins/riva/v1/audio/transcriptions`. The [design](docs/high-level-design.md#whole-files) describes it.
+`POST /plugins/riva/v1/audio/transcriptions`. The last one also takes recordings of
+[any length](docs/quickstart.md#recordings-longer-than-600-s). The [design](docs/high-level-design.md#whole-files)
+describes the mode.
 
 ### Options
 
@@ -156,15 +158,19 @@ Whole files:
 
 - Files have vLLM's default limits: an upload of 25 MiB, 600 s of audio and 256 MiB decoded, whichever is
   reached first. 600 s is also the model's own limit: the server does not start with
-  `VLLM_MAX_AUDIO_DECODE_DURATION_S` above it. The plugin can transcribe
-  [longer files](docs/high-level-design.md#files-longer-than-600-s) in windows, but this needs a later release of
-  the frontend: with the current one they are refused.
+  `VLLM_MAX_AUDIO_DECODE_DURATION_S` above it. The frontend's file route takes
+  [larger and longer files](docs/quickstart.md#recordings-longer-than-600-s). It writes them to disk meanwhile, unless
+  this is turned off.
+- A recording longer than 600 s is transcribed in windows of 120 s, so its text can differ from that of one pass
+  over the whole recording.
 - Live streams are refused.
 - The response is text. Word times, prompts, word boosting and translation are refused.
 - `--num-gpu-blocks-override` is required, at one more than `--max-num-seqs` or higher.
 - Speed and accuracy are measured on one A40 only, with read speech: 496 times real time with 32 files of 54 s at
   once, and NeMo's offline word error rate on LibriSpeech test-clean
-  ([evidence](docs/evidence.md#the-whole-file-mode-on-an-a40)).
+  ([evidence](docs/evidence.md#the-whole-file-mode-on-an-a40)). Recordings longer than 600 s were measured with five
+  financial calls: 326 and 331 times real time for one file of 3.9 hours, at a word error rate of 10.75%
+  ([evidence](docs/evidence.md#files-above-vllms-limits-on-an-a40)).
 
 ## Documentation
 
@@ -193,7 +199,7 @@ points. The suite runs on CPU. These tests skip unless their input exists:
 | Offline and buffered numerics against NeMo | `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_CLIPS`, `PARAKEET_UNIFIED_REF`, `PARAKEET_UNIFIED_BUFFERED` |
 | Single modules against NeMo's | NeMo in the environment |
 | Whole files against NeMo's token IDs | `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_CLIPS`, `PARAKEET_UNIFIED_REF`; a larger set with `PARAKEET_UNIFIED_FILES` |
-| Whole files over HTTP and gRPC, `test_whole_file_routes.py` | `vllm-riva-frontend` v0.5.0rc3, which the `test` group installs, and a Python that imports core's API server: 3.12 does, 3.11.5 does not |
+| Whole files over HTTP and gRPC, `test_whole_file_routes.py` | `vllm-riva-frontend` v0.5.0rc4, which the `test` group installs, and a Python that imports core's API server: 3.12 does, 3.11.5 does not |
 | `test_whole_file_gpu.py` | A CUDA device, `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_CLIPS`, `PARAKEET_UNIFIED_REF` |
 | `test_serving_gpu.py`, `test_graphs_gpu.py` | A CUDA device, `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_FRAMES` |
 | The float16 encoder at every captured size, in `test_graphs_gpu.py` | A CUDA device, `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_SIZE_REFERENCE` |

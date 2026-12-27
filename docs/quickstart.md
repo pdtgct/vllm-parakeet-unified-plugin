@@ -1,6 +1,6 @@
 # Quick start
 
-This page installs `vllm-parakeet-unified` v0.1.0rc3, converts the published
+This page installs `vllm-parakeet-unified` v0.1.0rc4, converts the published
 [`nvidia/parakeet-unified-en-0.6b`](https://huggingface.co/nvidia/parakeet-unified-en-0.6b) checkpoint,
 serves it from one `vllm serve` process, and streams a WAV file to it. The first five steps use vLLM's own
 `/v1/realtime` WebSocket. Step 6 adds the Riva endpoints. Step 7 starts a server that transcribes whole files
@@ -39,7 +39,7 @@ VLLM_PRECOMPILED_WHEEL_VARIANT=cu132 \
     pip install -e .
 cd ..
 
-pip install "git+https://github.com/pdtgct/vllm-parakeet-unified-plugin.git@v0.1.0rc3"
+pip install "git+https://github.com/pdtgct/vllm-parakeet-unified-plugin.git@v0.1.0rc4"
 ```
 
 The last command also installs the
@@ -172,7 +172,7 @@ WebSocket and a file route to the same server process. Stop the server, install 
 environment, and serve with both plugins listed:
 
 ```bash
-pip install "git+https://github.com/pdtgct/vllm-riva-frontend.git@e288a77acd3d94425b5af732458d931d36a326b4"
+pip install "git+https://github.com/pdtgct/vllm-riva-frontend.git@6ffa194e1e20ce5c407f1e44c5c1371f06d04280"
 
 VLLM_PLUGINS=parakeet_unified,riva_frontend \
 vllm serve ./parakeet-unified-converted \
@@ -186,7 +186,7 @@ vllm serve ./parakeet-unified-converted \
     --additional-config '{"riva_frontend": {"grpc_bind": "127.0.0.1:50051"}}'
 ```
 
-That commit is frontend release v0.5.0rc3. The server is ready when both of these commands succeed:
+That commit is frontend release v0.5.0rc4. The server is ready when both of these commands succeed:
 
 ```bash
 curl -sf localhost:8000/ready
@@ -210,7 +210,7 @@ python python-clients/scripts/asr/transcribe_file.py \
     --input-file sample.wav
 ```
 
-The frontend's [deployment guide](https://github.com/pdtgct/vllm-riva-frontend/blob/v0.5.0rc3/docs/deployment.md)
+The frontend's [deployment guide](https://github.com/pdtgct/vllm-riva-frontend/blob/v0.5.0rc4/docs/deployment.md)
 describes its other endpoints and options.
 
 ## 7. Transcribe whole files
@@ -231,22 +231,24 @@ vllm serve ./parakeet-unified-converted \
     --no-enable-chunked-prefill \
     --max-num-batched-tokens 24576 \
     --max-model-len 7600 \
-    --max-num-seqs 66 \
-    --num-gpu-blocks-override 67 \
+    --max-num-seqs 82 \
+    --num-gpu-blocks-override 83 \
     --shutdown-timeout 60 \
     --endpoint-plugin-drain-timeout 50 \
-    --additional-config '{"riva_frontend": {"grpc_bind": "127.0.0.1:50051", "max_concurrent_files": 64, "max_file_owners": 66, "load_shed_max_sessions": 67}}'
+    --additional-config '{"riva_frontend": {"grpc_bind": "127.0.0.1:50051", "max_concurrent_files": 64, "max_file_owners": 74, "load_shed_max_sessions": 75}}'
 ```
 
 `--hf-overrides` selects the mode. The numbers belong together:
 
 - `--max-num-batched-tokens` sizes a step. A file takes one token per 80 ms, so a step holds 65 files of 30 s, 36
   of 54 s or 3 of 600 s.
-- `--max-model-len` holds the longest file, 600 s.
-- `--max-num-seqs` is the number of files the server accepts at once, and `--num-gpu-blocks-override` is one more.
-- `max_concurrent_files` is the number of files the frontend runs at once. It must be below `--max-num-seqs`, and
-  the difference stays free for vLLM's own route. Up to `max_file_owners` files are held, and
-  `load_shed_max_sessions` must be above that.
+- `--max-model-len` holds the longest file that is transcribed whole, 600 s.
+- `max_concurrent_files` is the number of files the frontend runs at once.
+- `--max-num-seqs` is the number of engine slots: those 64, 16 for the windows of
+  [longer recordings](#recordings-longer-than-600-s), and 2 for vLLM's own route. `--num-gpu-blocks-override` is one
+  more.
+- `max_file_owners` is the number of files the frontend holds: those 64, 2 that wait and 8 long recordings.
+  `load_shed_max_sessions` must be above it.
 
 The first start compiles the encoder for seven file lengths, which took 13 and 15 minutes on two servers with an A40. Later starts reuse
 the result and took about two. The server is ready when the two commands of step 6 succeed.
@@ -287,7 +289,7 @@ error rate on LibriSpeech test-clean was 1.62%, the same as NeMo's offline mode.
 has other file lengths and loads. The experimental option `"experimental_encoder_compute_dtype": "float16"`,
 added to `--hf-overrides`, raised the 496 to 845 with the same word error rate.
 
-A file has vLLM's default limits, and the first one reached applies:
+On vLLM's own route and `Recognize`, a file has limits, and the first one reached applies. These are vLLM's:
 
 | Limit | Default | Variable |
 | --- | --- | --- |
@@ -296,12 +298,51 @@ A file has vLLM's default limits, and the first one reached applies:
 | Decoded audio, as 32-bit samples of every channel | 256 MiB | `VLLM_MAX_AUDIO_DECODE_BYTES` |
 
 600 s of 16 kHz mono 16-bit WAV is 19 MB, so such a file reaches the duration limit first. The model takes no
-more than 600 s either, so the server refuses to start with a longer duration limit. The frontend has upload and
-duration limits of its own, described in its deployment guide.
+more than 600 s in one piece either, so the server refuses to start with a longer duration limit. `Recognize` has upload
+and duration limits of its own, described in the frontend's deployment guide.
+
+### Recordings longer than 600 s
+
+The frontend's file route also takes uploads above 25 MiB and recordings longer than 600 s, as WAV, FLAC, MP3, M4A, Ogg or
+another common format. The third limit stays for every smaller and shorter file.
+
+The frontend writes such a recording to disk, so it needs a directory on a disk. By default it uses the system's temporary
+directory. **Check the server's log for the line `long files are on`,** which names the directory. If the line says that they are
+off because the directory is in memory, choose another one before you start the server:
+
+```bash
+mkdir -p "$PWD/long-files"
+export RIVA_FRONTEND_LONG_FILE_DIRECTORY="$PWD/long-files"
+```
+
+Then send the recording:
+
+```bash
+curl -s localhost:8000/plugins/riva/v1/audio/transcriptions \
+    -F model=./parakeet-unified-converted \
+    -F file=@meeting.wav
+```
+
+The server cuts the recording into windows of 120 s, transcribes several at once and answers with the whole transcript.
+On one A40, a file of 3.9 hours took 43 and 44 seconds. While eight recordings of 28 minutes ran, 95% of 30-second files were
+answered within 2.3 s, against 0.9 s without them ([evidence](evidence.md#files-above-vllms-limits-on-an-a40)).
+
+The files on disk have no name, only the server's user can read them, and their space is freed when the request ends.
+**This is on by default.** To turn it off, so that these recordings are refused, set a variable before you start the server, or add
+`"long_files": false` to `"riva_frontend"`:
+
+```bash
+export RIVA_FRONTEND_LONG_FILES=false
+```
+
+Decoded audio takes 230 MB an hour, on top of the upload. The directory, the disk space, the number of recordings at once
+and the longest one have
+[options](https://github.com/pdtgct/vllm-riva-frontend/blob/v0.5.0rc4/docs/deployment.md#files-above-vllms-limits),
+each also as an environment variable.
 
 ## What has been checked
 
-Every command of steps 1 to 7 ran as written on one A40, in an empty environment, except the `ffmpeg` example and
+Every command of steps 1 to 7 ran as written on one A40 for v0.1.0rc3, in an empty environment, except the `ffmpeg` example and
 the plugin's version, which was the release's commit because the tag did not exist yet. All five clients returned the
 clip's words ([evidence](evidence.md#the-quick-start-on-an-a40)). The install took five minutes, the first live server start
 three and a half, the second under two, and the first start for whole files 15.
@@ -315,7 +356,9 @@ endpoints have not been run with this model on a GPU, and no test has streamed f
 
 For the speed and accuracy in step 7, the server ran on one A40 with that step's command, plus per-step logging. All three
 routes transcribed LibriSpeech test-clean there, called by a benchmark client
-([evidence](evidence.md#the-whole-file-mode-on-an-a40)).
+([evidence](evidence.md#the-whole-file-mode-on-an-a40)). That server had 66 engine slots. v0.1.0rc4 raises them to 82 for
+longer recordings, which were measured with step 7's numbers
+([evidence](evidence.md#files-above-vllms-limits-on-an-a40)). The other commands of steps 1 to 7 did not run again for it.
 
 ## Next
 

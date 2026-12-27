@@ -1,10 +1,10 @@
 # Evidence
 
-Eight records were measured on this package: the [installed package on an A40](#the-installed-package-on-an-a40),
+Nine records were measured on this package: the [installed package on an A40](#the-installed-package-on-an-a40),
 the [graph memory and start checks](#graph-memory-and-row-limits-on-an-a40), the
 [latency and capacity measurement](#latency-and-capacity-on-an-a40), the
-[float16 encoder](#the-float16-encoder-on-an-a40), [whole files](#whole-files-on-an-a40) with the live server, the [whole-file mode](#the-whole-file-mode-on-an-a40), the
-[quick start](#the-quick-start-on-an-a40) and the [session conformance check](#session-conformance-on-cpu). Every other record was measured before
+[float16 encoder](#the-float16-encoder-on-an-a40), [whole files](#whole-files-on-an-a40) with the live server, the [whole-file mode](#the-whole-file-mode-on-an-a40),
+[files above vLLM's limits](#files-above-vllms-limits-on-an-a40), the [quick start](#the-quick-start-on-an-a40) and the [session conformance check](#session-conformance-on-cpu). Every other record was measured before
 this package was split from the
 [Nemotron streaming plugin](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin), where the
 code was the subpackage `vllm_nemotron_asr_streaming/parakeet_unified/`. Commits named in those
@@ -31,6 +31,7 @@ The check IDs are defined in the
 | [The float16 encoder](#the-float16-encoder-on-an-a40): OR-17, accuracy, latency and capacity | A40 | this repository, `f08190d` |
 | [Whole files](#whole-files-on-an-a40) with the live server: speed and accuracy | A40 | this repository, `34f558e` (v0.1.0rc2) |
 | [The whole-file mode](#the-whole-file-mode-on-an-a40): OR-23, speed and accuracy | A40 | this repository, `abdbdc9`; v0.1.0rc3 has the same package code |
+| [Files above vLLM's limits](#files-above-vllms-limits-on-an-a40): accuracy, speed, memory and the wait of short files | A40 | this repository, `5822c80`, and `65bf397` for the GPU tests; v0.1.0rc4 has the package code of `5822c80` |
 | [The quick start](#the-quick-start-on-an-a40): its commands as written | A40 | this repository, `51de357`; v0.1.0rc3 has the same package code |
 
 The speech clips are utterances of [LibriSpeech](https://www.openslr.org/12) test-clean (CC BY 4.0). The references come from NeMo
@@ -307,6 +308,44 @@ differs in `experimental_encoder_compute_dtype` only.
 
 This is one run on one GPU, with read speech. The long files are test-clean utterances joined together. The run logs are not public.
 
+## Files above vLLM's limits on an A40
+
+One run on 2026-12-27 (UTC) of `5822c80` with `vllm-riva-frontend` `1f3b28f`, core `fab1cba836`, torch 2.14.0+cu132 and PyAV
+19.1.0, on one A40 with driver 595.112.13. The server ran with the [quick start](quickstart.md#7-transcribe-whole-files)'s
+command, plus per-step logging, a directory on the server's disk for long files and 8 GiB for them. One client on the same
+machine sent WAV files to the frontend's file route.
+
+The audio is five calls of [Earnings-21](https://github.com/revdotcom/speech-datasets/tree/main/earnings21) (CC BY-SA 4.0), from
+[hf-audio/asr-leaderboard-longform](https://huggingface.co/datasets/hf-audio/asr-leaderboard-longform): financial calls over the
+telephone with 2 to 18 speakers, 22 to 63 minutes each. The joined file holds all five, 3.88 hours and 447 MB.
+
+| | Result |
+| --- | --- |
+| The joined file, alone | 43.1 and 43.9 s, two passes; RTFx 324 and 319, or 331 and 326 from the end of the upload |
+| The five calls, one after another | RTFx 221 to 295 from the end of the upload; the shortest call is the slowest |
+| Word error rate, 38,183 words | 10.81% for the five calls, 10.75% for the joined file |
+| 30 s files at 5 a second, alone | time per file p50 0.79 s, p95 0.92 s |
+| The same while eight files of 1,700 s run | p50 1.89 and 1.87 s, p95 2.28 and 2.27 s, two passes |
+| The eight files of 1,700 s | all answered 79 and 78 s after the first upload began |
+| Memory of the API process and its decoder above the first idle state | at most 83 to 113 MiB for the five calls, 113 MiB for the joined file; 176 MiB in its second pass, which came after the eight files of 1,700 s and began 96 MiB above idle |
+| Disk, most at one time | 1.29 GB for the joined file |
+
+- **Accuracy against NeMo,** on a CPU and before this run: the windows' word error rate was 10.43% on 14 calls (87,741 words), and
+  that of NeMo's buffered inference with 10 s of left context, 10 s chunks and 5 s of right context was 10.41%. There the
+  decoder's state passed from window to window. Starting each window's decoder 10 s before its first kept label, as the plugin
+  does, changed the rate by +0.02 points on six of the calls.
+- **Groups of windows:** with the joined file alone, 16 of the 20 steps held 8 windows in one pass, and 16 of 19 in the other. With 30 s files, every step
+  with windows of full length held 4.
+- **An earlier version,** `65bf397`, had at most 8 windows in the engine and replaced each one as it ended. On another A40 server,
+  steps held 1 to 4 windows, the joined file reached RTFx 191, and the p95 of the 30 s files was 3.57 s. The GPU tests (OR-23)
+  passed there, 4 of 4. They did not run again, because the change between the versions is outside what they test.
+- **A file of 599 s above 25 MiB** is not cut. It took 6.1 s alone. With three of them one after another, the p95 of 30 s files was
+  6.40 s at `65bf397`.
+- **The end:** no request of 1,212 failed. After the last answer the server held no file, process or descriptor of a request.
+- The first start took 15 minutes.
+
+This is one server start on one GPU, with one kind of speech. The run logs are not public.
+
 ## The quick start on an A40
 
 One run on 2026-12-26 (UTC) of the [quick start](quickstart.md)'s commands at `51de357`, cut from the page by a script and
@@ -348,5 +387,6 @@ the check.
 - The Riva endpoints other than `StreamingRecognize` and the two for whole files, with this model on a GPU.
 - Streaming over the Riva endpoints with several clients at once.
 - The float16 encoder with noisy or accented speech, at other geometries, on a second GPU, and above 120 streams.
-- The whole-file mode with noisy or accented speech, on a second GPU, and on recordings that are not joined utterances.
+- The whole-file mode with noisy or accented speech apart from the five calls, and files of up to 600 s that are not joined utterances.
+- Files above vLLM's limits with the float16 encoder, in compressed formats, and more than eight at once.
 - GPUs other than the A40, and more than 64 rows in a float32 step of the live mode on a GPU.
