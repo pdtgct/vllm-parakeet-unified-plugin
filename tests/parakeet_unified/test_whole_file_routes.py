@@ -5,7 +5,7 @@ route.
 
 ``support.whole_file_server`` starts core's API server with the frontend as
 ``VLLM_PLUGINS`` loads it; core's task gate is not bypassed. The tests need a
-frontend release after v0.5.0rc2 and skip on an earlier one."""
+frontend release from v0.5.0rc4 on."""
 
 from __future__ import annotations
 
@@ -34,9 +34,11 @@ from vllm_nemotron_asr_streaming.session.errors import SessionRefused  # noqa: E
 from vllm_riva_frontend.lifecycle import RivaFrontendPlugin  # noqa: E402
 
 from vllm_parakeet_unified import whole_file_config as W  # noqa: E402
+from vllm_parakeet_unified import whole_file_session as session  # noqa: E402
 from vllm_parakeet_unified.whole_file_serving import (  # noqa: E402
     ParakeetUnifiedWholeFileForRNNT as Model,
 )
+from vllm_parakeet_unified.whole_file_windows import windows  # noqa: E402
 
 try:
     import vllm.entrypoints.openai.responses.protocol  # noqa: F401
@@ -76,9 +78,12 @@ def server(model_dir):
         patch.setenv("VLLM_PLUGINS", PLUGINS)
         # The engine core's process; a forked one inherits PyTorch's threads.
         patch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
-        started = s.Server(
-            model_dir, frontend={"max_concurrent_files": 3, "max_file_owners": 12}
-        )
+        options = {
+            "max_concurrent_files": 3,
+            "max_file_owners": 12,
+            "long_file_min_free_bytes": 1,  # The test machine's disk may be full.
+        }
+        started = s.Server(model_dir, frontend=options)
         yield started
         started.close()
 
@@ -103,6 +108,16 @@ def _post(server, path: str, pcm: np.ndarray, **fields):
         files={"file": ("a.wav", _wav(pcm), "audio/wav")},
         data={"model": s.MODEL, **fields},
     )
+
+
+def _text_of_windows(server, model_dir, audio: np.ndarray) -> str:
+    """The text of a long file: the kept labels of its windows, each alone."""
+    alone, labels = e.reference(model_dir), []
+    for w in windows(audio):
+        labels += alone(audio[w.start : w.stop], w.first, w.end)
+    assert labels
+    tokenizer = server.engine.renderer.get_tokenizer()
+    return tokenizer.decode(labels, skip_special_tokens=True)
 
 
 def _recognize(server, pcm: np.ndarray, **fields):
@@ -175,7 +190,10 @@ def test_the_documented_command_is_accepted(model_dir):
     options = frontend.parse_config(config.additional_config)
     slots = config.cache_config.num_gpu_blocks_override - 1
     capacity = frontend.Capacity(slots=slots, active_limit=scheduler.max_num_seqs)
-    assert frontend.derive_file_caps(options, capacity, True) == (64, 66, True)
+    assert frontend.derive_file_caps(options, capacity, True) == (64, 74, True)
+    # The files, two groups of windows and two slots for core's route.
+    assert scheduler.max_num_seqs == slots == 64 + math.prod(session.ALONE) + 2
+    assert options.long_files
 
 
 # ------------------------------------------------------------------- files
@@ -269,11 +287,19 @@ def test_recognize_refuses_word_times(server):
 
 
 # @spec OR-22
-@pytest.mark.parametrize("path", [CORE, FRONTEND])
-def test_a_file_above_the_limit_is_refused(server, path):
-    reply = _post(server, path, np.zeros(W.MAX_SAMPLES + 1_600, np.int16))
+def test_core_s_route_refuses_a_file_above_the_limit(server):
+    reply = _post(server, CORE, np.zeros(W.MAX_SAMPLES + 1_600, np.int16))
     assert reply.status_code == 400, reply.text
-    assert _post(server, path, _pcm(16_000)).status_code == 200
+    assert _post(server, CORE, _pcm(16_000)).status_code == 200
+
+
+# @spec OR-24
+def test_the_frontend_s_route_takes_a_file_above_the_limit(server, model_dir):
+    pcm = _pcm(W.MAX_SAMPLES + 1_600, seed=10)
+    reply = _post(server, FRONTEND, pcm)
+    assert reply.status_code == 200, reply.text
+    text = _text_of_windows(server, model_dir, pcm.astype(np.float32) / 32768.0)
+    assert reply.json()["text"].strip() == text.strip() != ""
 
 
 # @spec OR-22
@@ -355,9 +381,7 @@ def test_a_long_file_is_transcribed_beside_short_ones(
     server, model_dir, expected, monkeypatch
 ):
     """Core's engine has four slots: it queues some of the eight windows of a
-    group. No route of this frontend leads here."""
-    from vllm_parakeet_unified.whole_file_windows import windows
-
+    group."""
     long = _pcm(1_050 * W.SAMPLE_RATE + 777, seed=8).astype(np.float32) / 32768.0
     short = _pcm(16_000, seed=9)
     factory = _factory(server)
@@ -379,17 +403,10 @@ def test_a_long_file_is_transcribed_beside_short_ones(
 
     text, done = server.run(both(), timeout=600)
     assert text.strip() == expected(short)
-    alone, labels = e.reference(model_dir), []
-    found = list(windows(long))
-    assert len(found) == 11
-    assert len(in_flight) == len(found) + 1, "each window is sent once"
+    assert len(list(windows(long))) == 11
+    assert len(in_flight) == 11 + 1, "each window is sent once"
     assert max(in_flight) >= 8, "no window was queued"
-    for window in found:
-        audio = long[window.start : window.stop]
-        labels += alone(audio, window.first, window.end)
-    tokenizer = server.engine.renderer.get_tokenizer()
-    assert labels
-    assert done.text == tokenizer.decode(labels, skip_special_tokens=True)
+    assert done.text == _text_of_windows(server, model_dir, long)
     assert done.processed_samples == len(long)
 
 

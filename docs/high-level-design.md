@@ -228,7 +228,7 @@ which is the most that the decoder can emit.
 **An upload to core's route is at most 25 MiB,** vLLM's default (`VLLM_MAX_AUDIO_CLIP_FILESIZE_MB`). Core checks it
 before it decodes the file. The frontend has an upload limit of its own.
 
-**The longest file is 600 s,** vLLM's default limit of decoded audio. `MAX_SECONDS` in `whole_file_config.py`
+**The longest input is 600 s,** vLLM's default limit of decoded audio. [Longer files](#files-longer-than-600-s) are cut. `MAX_SECONDS` in `whole_file_config.py`
 holds it, and the longest bucket, the row bound and the smallest `--max-model-len` follow. The server does not start
 when `VLLM_MAX_AUDIO_DECODE_DURATION_S` is higher, because vLLM would then accept files that the model refuses.
 
@@ -282,7 +282,9 @@ fails when a change of the pin changes them.
 ### Files longer than 600 s
 
 The factory declares `supports_long_files`, and its `transcribe_file` takes an array or a memory map of any length.
-**No current frontend release calls it.** Until a later one does, the server refuses such a file.
+The frontend's file route calls it for files above vLLM's limits, from frontend release v0.5.0rc4 on. The frontend writes
+such a file to disk, decodes it there and passes the samples as a memory map. It also passes a file of at most 600 s that
+is above the upload limit, which then is one window. Core's route and `Recognize` refuse files above their limits.
 
 **Windows.** A file of at most 600 s is one request. A longer one is cut into windows of 120 s that start 100 s
 apart. A window keeps the labels of its middle 100 s, and the 10 s on each side are context for the encoder. The
@@ -296,7 +298,8 @@ only warm it up. This is an approximation: a window's labels can differ from tho
 file. The label IDs of all windows are joined and decoded to text once.
 
 **Groups.** The windows of all long files reach the engine in groups. An engine step has a large fixed cost, so
-eight windows in one step take much less time than eight steps of one window. A short file waits for the steps of
+eight windows in one step take much less time than eight steps of one window: on an A40, 1.9 s against 6.2 s,
+both from a fit over the step log. A short file waits for the steps of
 the windows that are already in the engine. The size of the groups therefore depends on whether the server also has
 ordinary files, those that core's transcription service takes:
 
@@ -343,9 +346,8 @@ answers such an error with an orderly restart of the server, which frees the slo
 
 ## Limits
 
-These are the live mode's. The whole-file mode shares the first and the third, takes files of at most 600 s
-until a frontend release sends it [longer ones](#files-longer-than-600-s), and refuses the options that name a
-geometry or a capture size.
+These are the live mode's. The whole-file mode shares the first and the third, transcribes files longer than 600 s
+in [windows](#files-longer-than-600-s), and refuses the options that name a geometry or a capture size.
 
 - float32, except for the encoder with `experimental_encoder_compute_dtype`. Other values of that option,
   another `--dtype` and another `precision` in the converted configuration are refused. TF32 is off at
@@ -371,4 +373,5 @@ geometry or a capture size.
 - Reduce the time that each row adds to a step, which limits the number of streams on an A40.
 - Capture shorter windows for a stream's first calls, if the measurements show that they pay.
 - Let a client choose an admitted geometry, once the frontend has an option for it.
-- Whole files: word times, and a frontend release that sends files longer than 600 s.
+- Whole files: word times.
+- A file of nearly 600 s takes one step of about 5 s, for which every other file waits. Cut it into windows too.

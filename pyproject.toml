@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vllm-parakeet-unified"
-version = "0.1.0rc3"
+version = "0.1.0rc4"
 description = "Out-of-tree plugin for buffered streaming Parakeet Unified ASR on vLLM core (RFC 1 + RFC 2 build)."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -21,7 +21,7 @@ dependencies = [
 [project.optional-dependencies]
 test = ["pytest>=8", "soundfile"]
 
-# The frontend this plugin is tested with, by the full commit of v0.5.0rc3, the
+# The frontend this plugin is tested with, by the full commit of v0.5.0rc4, the
 # release that the quick start installs. The session-entry and whole-file tests
 # use it; it is not a dependency of the package, and a dependency group stays
 # out of the built metadata. soundfile writes and reads the tests' clips. The suite's other
@@ -31,7 +31,7 @@ test = ["pytest>=8", "soundfile"]
 test = [
     "pytest>=8",
     "soundfile",
-    "vllm-riva-frontend @ git+https://github.com/pdtgct/vllm-riva-frontend.git@e288a77acd3d94425b5af732458d931d36a326b4",
+    "vllm-riva-frontend @ git+https://github.com/pdtgct/vllm-riva-frontend.git@6ffa194e1e20ce5c407f1e44c5c1371f06d04280",
 ]
 
 [project.entry-points."vllm.general_plugins"]
