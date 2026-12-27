@@ -31,7 +31,7 @@ test = ["pytest>=8", "soundfile"]
 test = [
     "pytest>=8",
     "soundfile",
-    "vllm-riva-frontend @ git+https://github.com/pdtgct/vllm-riva-frontend.git@6ffa194e1e20ce5c407f1e44c5c1371f06d04280",
+    "vllm-riva-frontend @ git+https://github.com/pdtgct/vllm-riva-frontend.git@7cc82820733ff29a67ea1ccc4136ada9689a7ad5",
 ]
 
 [project.entry-points."vllm.general_plugins"]
