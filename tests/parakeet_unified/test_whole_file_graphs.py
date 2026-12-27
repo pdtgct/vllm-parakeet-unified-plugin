@@ -49,11 +49,12 @@ def _audios():
     return [torch.randn(n, generator=generator) * 0.1 for n in SAMPLES]
 
 
-def _serve(graphs, audios):
+def _serve(graphs, audios, first=None):
     encoded = F.encode_files(graphs.core, audios, encoder_for=graphs.encoder_for)
     frames, offsets = F.pack(encoded)
     lengths = [W.valid_frames(int(a.shape[0])) for a in audios]
-    decoder = graphs.decode(frames, torch.tensor(offsets), torch.tensor(lengths))
+    first = None if first is None else torch.tensor(first)
+    decoder = graphs.decode(frames, torch.tensor(offsets), torch.tensor(lengths), first)
     counts = decoder.count.tolist()
     return encoded, [
         decoder.labels[i, : counts[i]].tolist() for i in range(len(audios))
@@ -126,6 +127,13 @@ def test_a_captured_decoder_gives_the_eager_labels(core):
     # A step leaves nothing for the next: fewer files, then all again.
     assert _serve(captured, audios)[1] == labels
     assert _serve(captured, audios[2:4])[1] == labels[2:4]
+    assert _serve(captured, audios)[1] == labels
+    # The same graph drops the labels before a row's first frame.
+    first = [0, 9, 0, 2, 60]
+    cut = _serve(captured, audios, first)[1]
+    assert cut == _serve(plain, audios, first)[1]
+    assert [cut[0], cut[2]] == [labels[0], labels[2]]
+    assert all(len(cut[i]) < len(labels[i]) for i in (1, 3, 4))
     assert _serve(captured, audios)[1] == labels
 
 

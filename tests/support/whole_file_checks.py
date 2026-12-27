@@ -115,6 +115,8 @@ def phases(clips: Sequence[Mapping[str, str]]) -> list[list[dict[str, Any]]]:
     A longer file is the clips one after another, from a different clip for each
     file, cut to the length. Files with the same number have the same audio, and
     the phases put them in batches of different sizes."""
+    from vllm_parakeet_unified.whole_file_windows import KEPT_FRAMES_KEY
+
     audio = [clip["audio"] for clip in clips]
 
     def cut(name: str, count: int, seconds: float, first: int = 0) -> list[dict]:
@@ -147,12 +149,28 @@ def phases(clips: Sequence[Mapping[str, str]]) -> list[list[dict[str, Any]]]:
             for spec in cut(f"alone-{int(seconds)}", 1, seconds)
         ],
         cut("longest-600", 3, 600),
+        # A file as one ordinary request and as two that keep a part each.
+        [
+            *cut("window-30", 4, 30),
+            *cut("window-whole", 1, 120),
+            *(
+                {**spec, "extra_args": {KEPT_FRAMES_KEY: kept}}
+                for name, kept in WINDOW_PARTS.items()
+                for spec in cut(name, 1, 120)
+            ),
+        ],
     ]
     return [
         [{**spec, "whole_file": True, "held": True} for spec in phase]
         for phase in built
     ]
 
+
+#: The frames that each of the two windows keeps of the 1,500 of 120 s.
+WINDOW_PARTS = {
+    "window-head": {"first": 0, "end": 700},
+    "window-tail": {"first": 700, "end": 1_500},
+}
 
 #: A 300 s and a 600 s file, also transcribed outside the engine.
 ALONE = ("long-300-0", "full-600-0")
@@ -183,11 +201,11 @@ def steps(sizes: Sequence[int]) -> list[list[list[int]]]:
 
 
 def same_audio(files: Sequence[Mapping[str, Any]]) -> list[list[str]]:
-    """The names of the files that have the same audio, where more than one
-    does."""
+    """The names of the files that have the same audio and return all of its
+    labels, where more than one does."""
     groups: dict[tuple, list[str]] = {}
     for spec in files:
-        if "samples" in spec:
+        if "samples" in spec and "extra_args" not in spec:
             key = (tuple(spec["audio"]), spec["start"], spec["samples"])
             groups.setdefault(key, []).append(spec["id"])
     return [names for names in groups.values() if len(names) > 1]
@@ -280,6 +298,13 @@ def batch_size_references(
     Another batch size rounds the encoder's output differently, so each file has
     its allowance. :func:`encoder_problems` bounds the output itself."""
     return {name: got[first] for first, *others in groups for name in others}
+
+
+def joined_windows(got: Mapping[str, Sequence[int]]) -> dict[str, list[int]]:
+    """The labels of the two windows end to end, which are those of the ordinary
+    request in the same step."""
+    parts = [label for name in WINDOW_PARTS for label in got[f"{name}-0"]]
+    return {"window-whole-0": parts}
 
 
 # ----------------------------------------------------------------- worker

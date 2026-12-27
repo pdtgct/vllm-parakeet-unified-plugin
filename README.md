@@ -156,7 +156,9 @@ Whole files:
 
 - Files have vLLM's default limits: an upload of 25 MiB, 600 s of audio and 256 MiB decoded, whichever is
   reached first. 600 s is also the model's own limit: the server does not start with
-  `VLLM_MAX_AUDIO_DECODE_DURATION_S` above it.
+  `VLLM_MAX_AUDIO_DECODE_DURATION_S` above it. The plugin can transcribe
+  [longer files](docs/high-level-design.md#files-longer-than-600-s) in windows, but this needs a later release of
+  the frontend: with the current one they are refused.
 - Live streams are refused.
 - The response is text. Word times, prompts, word boosting and translation are refused.
 - `--num-gpu-blocks-override` is required, at one more than `--max-num-seqs` or higher.

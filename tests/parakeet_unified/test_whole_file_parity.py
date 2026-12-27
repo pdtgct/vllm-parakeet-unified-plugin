@@ -50,7 +50,7 @@ needs_files = pytest.mark.skipif(
 STEP_FILES = 8
 
 
-def _decode(core, encoded, lengths, *, rows=None):
+def _decode(core, encoded, lengths, *, rows=None, first=None):
     packed, offsets = F.pack(encoded)
     decoder = F.FileDecoder(
         core,
@@ -59,7 +59,8 @@ def _decode(core, encoded, lengths, *, rows=None):
         labels=W.LABELS_PER_FRAME * max(max(lengths), 1),
         device=torch.device("cpu"),
     )
-    decoder.load(packed, torch.tensor(offsets), torch.tensor(lengths))
+    first = None if first is None else torch.tensor(first)
+    decoder.load(packed, torch.tensor(offsets), torch.tensor(lengths), first)
     decoder.run()
     count = decoder.count.tolist()
     return [decoder.labels[i, : count[i]].tolist() for i in range(len(encoded))], (
@@ -76,16 +77,24 @@ def _transcribe(core, audios):
 # ----------------------------------------------------------- small model
 
 
-def _reference(core, frames):
+def _reference(core, frames, first=0):
+    """The single-row decoder's labels of the frames from ``first``."""
     shape = (core.cfg.pred_layers, 1, core.cfg.pred_hidden)
     from vllm_nemotron_asr_streaming.nemotron_asr.rnnt import DecodeState
 
     state = DecodeState(
         torch.zeros(shape), torch.zeros(shape), torch.tensor([core.cfg.blank_id])
     )
-    return greedy_decode_chunk(
-        frames, core.predictor, core.joint, state, max_symbols=core.cfg.max_symbols
-    )[0]
+    emitted: list[int] = []
+    labels, _ = greedy_decode_chunk(
+        frames,
+        core.predictor,
+        core.joint,
+        state,
+        max_symbols=core.cfg.max_symbols,
+        frames=emitted,
+    )
+    return [label for label, at in zip(labels, emitted, strict=True) if at >= first]
 
 
 @pytest.mark.parametrize("blank_bias", [-50.0, 0.0, 0.5, 50.0])
@@ -110,6 +119,49 @@ def test_each_row_decodes_as_the_single_row_reference(blank_bias):
         assert [len(r) for r in got] == [10 * n for n in lengths]
     if blank_bias == 50.0:
         assert got == [[]] * len(lengths)
+
+
+@pytest.mark.parametrize("blank_bias", [-50.0, 0.0, 0.5])
+def test_the_labels_before_a_row_s_first_frame_move_the_decoder_only(blank_bias):
+    """Each cut of a file beside ordinary rows: the single-row decoder's labels
+    of the later frames. At no blanks each frame before the cut still has ten
+    labels, so the limit of a frame counts the labels that are not stored."""
+    core = _model()
+    generator = torch.Generator().manual_seed(7)
+    with torch.no_grad():
+        core.joint.joint_net[-1].weight.mul_(3.0)
+        core.joint.joint_net[-1].bias[core.cfg.blank_id] += blank_bias
+    lengths = [9, 5, 12, 12, 12, 1]
+    encoded = [
+        torch.randn((n + 1, core.cfg.d_model), generator=generator) * 3 for n in lengths
+    ]
+    encoded[3] = encoded[4] = encoded[2]
+    ordinary, before = _decode(core, encoded, lengths)
+    before = [tensor.clone() for tensor in (before.labels, before.count, before.h)]
+    whole = ordinary[2]
+    dropped = 0
+    for cut in range(12):
+        first = [0, 0, cut, 0, 11 - cut, 0]
+        got, decoder = _decode(core, encoded, lengths, first=first)
+        want = [
+            _reference(core, e[:n], f)
+            for e, n, f in zip(encoded, lengths, first, strict=True)
+        ]
+        assert got == want
+        assert got[2] == whole[len(whole) - len(got[2]) :]
+        dropped += len(whole) - len(got[2])
+        for row in (0, 1, 3, 5):
+            assert torch.equal(decoder.labels[row], before[0][row])
+        # The state after the last label is that of every label.
+        assert torch.equal(decoder.h, before[2])
+        # The next step's rows keep every label again, also those not given.
+        decoder.load(F.pack(encoded)[0], torch.tensor([0]), torch.tensor([9]))
+        assert decoder.first.tolist() == [0] * 6
+        decoder.run()
+        assert decoder.labels[0, : int(decoder.count[0])].tolist() == ordinary[0]
+    assert dropped
+    if blank_bias == -50.0:
+        assert len(whole) == 120 and dropped == 10 * sum(range(12))
 
 
 def test_the_trips_are_the_frames_and_labels_of_the_longest_row():
@@ -278,6 +330,110 @@ def test_mixed_batches_equal_the_offline_references(core):
             )
         )
     _compare(core, items)
+
+
+def _warm_start_transcript(encoded_at, samples, core, pieces) -> str:
+    """The transcript of a long file by the definition of the accuracy check that
+    this design rests on: 120 s windows with 10 s of context, cuts in the
+    quietest 0.24 s within 0.96 s, and in each window the single-row decoder from
+    nothing over the window's own left context, whose labels are dropped."""
+    import numpy as np
+
+    frame, total = W.SAMPLES_PER_FRAME, W.valid_frames(len(samples))
+    fixed = [1_375]
+    while total - fixed[-1] > 1_375:
+        fixed.append(fixed[-1] + 1_250)
+    power = np.add.reduceat(
+        samples.astype(np.float64) ** 2, np.arange(0, len(samples), frame)
+    )
+    around = np.convolve(power, np.ones(3), mode="same")
+    quiet = [
+        min(range(c - 12, c + 13), key=lambda f: (around[f], abs(f - c))) for c in fixed
+    ]
+    assert quiet != fixed
+    labels: list[int] = []
+    for a, b, start, stop in zip(
+        [0, *quiet],
+        [*quiet, total],
+        [0, *(c - 125 for c in fixed)],
+        [*(c + 125 for c in fixed), None],
+        strict=True,
+    ):
+        window = samples[start * frame : stop and stop * frame]
+        own: list[int] = []
+        got, _ = greedy_decode_chunk(
+            encoded_at[window.tobytes()][: b - start],
+            core.predictor,
+            core.joint,
+            core.initial_decode_state(),
+            max_symbols=core.cfg.max_symbols,
+            frames=own,
+        )
+        labels += [got[k] for k, at in enumerate(own) if start + at >= a]
+    return pieces.decode(labels)
+
+
+@needs_references
+def test_a_long_file_equals_the_warm_start_of_the_accuracy_check(core):
+    """``transcribe_file`` over 660 s of joined clips. A stand-in engine runs the
+    real encoder and the step's decoder, several windows in one step."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    sentencepiece = pytest.importorskip("sentencepiece")
+    from vllm_parakeet_unified import convert as C
+    from vllm_parakeet_unified.whole_file_session import WholeFileSessionFactory
+    from vllm_parakeet_unified.whole_file_windows import KEPT_FRAMES_KEY
+
+    clips = [_read(p).numpy() for p in sorted(Path(CLIPS).glob("*.wav"))]
+    size = 660 * W.SAMPLE_RATE + 777
+    samples = np.resize(np.concatenate(clips), size)
+    encoded_at: dict[bytes, torch.Tensor] = {}
+    queue: list = []
+
+    def step() -> None:
+        """Decode every queued window together, as one engine step does."""
+        rows, queue[:] = queue[:], []
+        for audio, _, _ in rows:
+            (encoded_at[audio.tobytes()],) = F.encode_files(
+                core, [torch.from_numpy(audio)]
+            )
+        got, _ = _decode(
+            core,
+            [encoded_at[audio.tobytes()] for audio, _, _ in rows],
+            [cuts["end"] for _, cuts, _ in rows],
+            first=[cuts["first"] for _, cuts, _ in rows],
+        )
+        for labels, (_, _, done) in zip(got, rows, strict=True):
+            done.set_result(labels)
+
+    async def generate(inputs, params, name):
+        async for item in inputs:
+            done = asyncio.get_running_loop().create_future()
+            audio = item.prompt["multi_modal_data"]["audio"]
+            queue.append((audio, params.extra_args[KEPT_FRAMES_KEY], done))
+        if len(queue) == 1:
+            asyncio.get_running_loop().call_later(0.1, step)
+        labels = await done
+        yield SimpleNamespace(
+            outputs=[SimpleNamespace(token_ids=labels, finish_reason="stop")]
+        )
+
+    hf_config = SimpleNamespace(prompt_dictionary={"en-US": 0}, audio_chunk_token_id=1)
+    factory = WholeFileSessionFactory(
+        SimpleNamespace(generate=generate), SimpleNamespace(hf_config=hf_config)
+    )
+    model = C._sentencepiece_bytes(CKPT)
+    factory._tokenizer = lambda: C.build_tokenizer(model)
+    done = asyncio.run(factory.transcribe_file(samples, locale="en-US"))
+    pieces = sentencepiece.SentencePieceProcessor(model_proto=model)
+    with torch.inference_mode():
+        want = _warm_start_transcript(encoded_at, samples, core, pieces)
+    assert len(encoded_at) == 7
+    assert len(want.split()) > 1_000
+    assert done.text == want
 
 
 @needs_files

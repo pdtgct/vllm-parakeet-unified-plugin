@@ -65,9 +65,9 @@ def test_the_same_audio_runs_in_batches_of_different_sizes():
     assert compared == {
         126: {1, 22},
         251: {1, 11},
-        376: {1, 11, 65},
+        376: {1, 4, 11, 65},
         751: {1, 11},
-        1501: {1, 6},
+        1501: {1, 3, 6},
         3751: {1, 4},
         7501: {1},
     }
@@ -124,6 +124,15 @@ def test_a_sound_run_has_no_transcript_problem():
     # 3,020 labels: six may differ.
     got = _changed(["f1", "f2"], 2)
     assert checks.transcript_problems(got, REFERENCE, **TOTAL) == []
+
+
+def test_a_window_that_keeps_all_its_labels_is_found():
+    whole = _labels(300)
+    head, tail = {"window-head-0": whole[:140]}, {"window-tail-0": whole[140:]}
+    got = {"window-whole-0": whole} | head | tail
+    assert checks.transcript_problems(got, checks.joined_windows(got)) == []
+    got["window-tail-0"] = whole
+    assert checks.transcript_problems(got, checks.joined_windows(got))
 
 
 @pytest.mark.parametrize("tolerance", [{}, TOTAL, {"exact": True}])

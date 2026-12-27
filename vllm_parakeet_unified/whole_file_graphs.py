@@ -173,11 +173,15 @@ class WholeFileGraphs:
         return self._encoders.get(bucket, self.core.encoder)
 
     def decode(
-        self, frames: torch.Tensor, offset: torch.Tensor, length: torch.Tensor
+        self,
+        frames: torch.Tensor,
+        offset: torch.Tensor,
+        length: torch.Tensor,
+        first: torch.Tensor | None = None,
     ) -> FileDecoder:
         """Decode a step's packed frames (:meth:`FileDecoder.load`)."""
         decoder = self._decoder()
-        decoder.load(frames, offset, length)
+        decoder.load(frames, offset, length, first)
         if self._graph is None:
             decoder.run()
         else:

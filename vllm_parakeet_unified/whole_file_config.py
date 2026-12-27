@@ -94,6 +94,14 @@ def length_fault(samples: int) -> str | None:
     return None
 
 
+def file_prompt(audio: Any, token: int) -> dict[str, Any]:
+    """One audio item and one placeholder ``token`` per physical frame."""
+    return {
+        "prompt_token_ids": [token] * physical_frames(int(audio.shape[0])),
+        "multi_modal_data": {"audio": audio},
+    }
+
+
 def bucket_of(frames: int) -> int:
     """The smallest bucket of at least ``frames`` physical frames."""
     for bucket in BUCKETS:

@@ -9,11 +9,13 @@ frontend release after v0.5.0rc2 and skip on an earlier one."""
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import shlex
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -305,15 +307,81 @@ def test_live_streams_are_refused_and_files_still_served(server, expected):
 def test_the_session_factory_opens_no_live_stream(server):
     from vllm_nemotron_asr_streaming.session.errors import SessionRefused
 
-    from vllm_parakeet_unified import create_session_factory
-
-    engine = server.engine
-    factory = create_session_factory(engine, engine.model_config)
+    factory = _factory(server)
     assert factory.locales == {"en-US"}
     assert factory.default_locale == "en-US"
     assert getattr(factory, "supports_transcribe_file", False) is False
     with pytest.raises(SessionRefused, match="is not supported for this model"):
         server.run(factory.open(locale="en-US"))
+
+
+def _factory(server):
+    from vllm_parakeet_unified import create_session_factory
+
+    return create_session_factory(server.engine, server.engine.model_config)
+
+
+# @spec OR-24
+def test_a_long_file_is_transcribed_beside_short_ones(server, model_dir, expected):
+    """Core's engine has four slots: it refuses some of the eight windows, and
+    they are submitted again. No route of this frontend leads here."""
+    from vllm_parakeet_unified.whole_file_windows import windows
+
+    long = _pcm(1_050 * W.SAMPLE_RATE + 777, seed=8).astype(np.float32) / 32768.0
+    short = _pcm(16_000, seed=9)
+    factory = _factory(server)
+    assert factory.supports_long_files
+    names: list[str] = []
+
+    def generate(inputs, params, name):
+        names.append(name)
+        return server.engine.generate(inputs, params, name)
+
+    factory._engine = SimpleNamespace(generate=generate)
+
+    async def both():
+        call = asyncio.ensure_future(factory.transcribe_file(long, locale="en-US"))
+        audio = short.astype(np.float32) / 32768.0
+        done = await factory.transcribe_file(audio, locale="en-US")
+        return done.text, (await call)
+
+    text, done = server.run(both(), timeout=600)
+    assert text.strip() == expected(short)
+    alone, labels = e.reference(model_dir), []
+    found = list(windows(long))
+    assert len(found) == 11
+    assert len(names) > len(found) + 1, "no window was refused"
+    for window in found:
+        audio = long[window.start : window.stop]
+        labels += alone(audio, window.first, window.end)
+    tokenizer = server.engine.renderer.get_tokenizer()
+    assert labels
+    assert done.text == tokenizer.decode(labels, skip_special_tokens=True)
+    assert done.processed_samples == len(long)
+
+
+# @spec OR-24
+def test_a_cancelled_long_file_leaves_the_engine_s_slots(server, expected):
+    factory = _factory(server)
+    long = np.zeros(1_050 * W.SAMPLE_RATE, np.float32)
+
+    async def cancelled():
+        call = asyncio.ensure_future(factory.transcribe_file(long, locale="en-US"))
+        await asyncio.sleep(1)
+        for _ in range(3):
+            call.cancel()
+            await asyncio.sleep(0)
+        await asyncio.wait({call})
+        assert call.cancelled() and not factory._requests
+        assert server.engine.output_processor.get_num_unfinished_requests() == 0
+        # Every slot takes a file again.
+        pcm = _pcm(16_000, seed=5)
+        audio = pcm.astype(np.float32) / 32768.0
+        calls = [factory.transcribe_file(audio, locale="en-US") for _ in range(4)]
+        return pcm, await asyncio.gather(*calls)
+
+    pcm, done = server.run(cancelled())
+    assert {d.text.strip() for d in done} == {expected(pcm)}
 
 
 # @spec OR-22

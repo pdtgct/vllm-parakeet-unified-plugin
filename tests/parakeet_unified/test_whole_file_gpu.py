@@ -14,6 +14,8 @@ batches of different sizes, the fullest batch among them
 * One file at each length has the same encoder output in the largest batch, alone
   and without padding, up to rounding, and files with the same audio the same
   transcript in every batch, up to near ties.
+* Two windows of a file, which keep a part of its labels each, return together
+  what an ordinary request in the same step returns.
 * Each step's captured decoder equals the eager decoder on the same frames.
 * Each step's memory is within what core charged at the start.
 
@@ -157,6 +159,7 @@ def test_every_file_equals_its_references(served, offline, arm):
         # output is equal up to rounding, not bit for bit.
         "offline": offline,
         "batch sizes": checks.batch_size_references(got, checks.same_audio(files())),
+        "windows": checks.joined_windows(got),
     }
     tolerance: dict[str, dict] = {
         # The clips are too few for a figure in 1,000. "eager" counts them too.

@@ -271,17 +271,46 @@ driver, or `--enforce-eager`. `parakeet_execution_arm` and `--enforce-eager` app
 identity.
 
 **The frontend.** `create_session_factory` returns a factory whose `open` refuses live streams. It does not
-declare its own file transcription, so the frontend's file entries use core's transcription service. The server
+declare `supports_transcribe_file`, so the frontend's file entries use core's transcription service, for files of
+at most 600 s. The server
 serves the `transcription` task only. Core loads the frontend there if the frontend declares that task, which its
 releases from v0.5.0rc3 do.
 
 The model state replaces four methods of the Nemotron plugin's. Two of them are private to that plugin, and a test
 fails when a change of the pin changes them.
 
+### Files longer than 600 s
+
+The factory declares `supports_long_files`, and its `transcribe_file` takes an array or a memory map of any length.
+**No current frontend release calls it.** Until a later one does, the server refuses such a file.
+
+**Windows.** A file of at most 600 s is one request. A longer one is cut into windows of 120 s that start 100 s
+apart. A window keeps the labels of its middle 100 s, and the 10 s on each side are context for the encoder. The
+first window keeps its start too, and the last one keeps the rest of the file. A cut inside a word can lose the
+words after it, so each cut moves by up to 0.96 s, to the middle of the quietest 0.24 s.
+
+**No state passes between windows.** Each window is an ordinary request, encoded and decoded with any others. Its
+`extra_args` name the first frame it keeps and the frame where it ends. The decoder starts from nothing at the
+window's first frame. Before the first kept frame it runs as always, but its labels are not stored, so those frames
+only bring it to the state it needs. The label IDs of all windows are joined and decoded to text once.
+
+**Memory.** A file is not read whole. A window's samples are copied once core has admitted its request, and a cut
+reads the two seconds around it. At most eight windows are in the engine at a time, over all long files, which also
+bounds what a short file waits for.
+
+**A full engine.** Core refuses a request while every slot is taken. The factory submits such a window again after
+0.1 s, then after twice as long each time, up to 1 s. A window that core admitted is never sent again. A window has
+120 s from its first submission.
+
+**The end.** The result is the complete transcript or an error. When one window fails or is late, or the caller
+cancels, the factory ends the file's other windows. Before `transcribe_file` returns or raises, every generator is
+closed and the abort of each unfinished request is submitted. Core frees the slots when it processes those aborts.
+
 ## Limits
 
-These are the live mode's. The whole-file mode shares the first and the third, takes files of at most 600 s, and
-refuses the options that name a geometry or a capture size.
+These are the live mode's. The whole-file mode shares the first and the third, takes files of at most 600 s
+until a frontend release sends it [longer ones](#files-longer-than-600-s), and refuses the options that name a
+geometry or a capture size.
 
 - float32, except for the encoder with `experimental_encoder_compute_dtype`. Other values of that option,
   another `--dtype` and another `precision` in the converted configuration are refused. TF32 is off at
@@ -307,4 +336,4 @@ refuses the options that name a geometry or a capture size.
 - Reduce the time that each row adds to a step, which limits the number of streams on an A40.
 - Capture shorter windows for a stream's first calls, if the measurements show that they pay.
 - Let a client choose an admitted geometry, once the frontend has an option for it.
-- Whole files: word times, and files longer than 600 s.
+- Whole files: word times, and a frontend release that sends files longer than 600 s.
