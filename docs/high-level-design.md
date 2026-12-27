@@ -324,7 +324,8 @@ the windows and 2 for core's own route: `--max-num-seqs 82` and 83 blocks with 6
 from its submission.
 
 **Memory.** A file is not read whole. A window's samples are copied when it is submitted, and a cut reads the two
-seconds around it. The samples of 16 windows are at most 123 MB in each of the API and engine processes.
+seconds around it. The samples of 16 windows of 120 s are 123 MB in each of the API and engine processes. A file of
+at most 600 s is one window, so 16 such files are at most 614 MB.
 
 **The end.** The result is the complete transcript or an error. When one window fails or is late, or the caller
 cancels, the factory ends the file's other windows, and the file gets no further turn. The windows of other files in
@@ -332,6 +333,9 @@ the same group go on. After every end other than a finished output the factory a
 core does not abort one that is cancelled while it is being sent. The abort completes even when the file is cancelled
 meanwhile. Before `transcribe_file` returns or raises, the abort of each unfinished request is submitted. Core frees
 the slots when it processes those aborts.
+
+While the engine is paused, core refuses new windows, and the file is refused with `engine_paused`. A pause that
+aborts the running requests ends a file whose window was among them with `abnormal_end`.
 
 If the submission of an abort itself fails, core may keep that slot. The factory then logs the error, returns it
 from its next `drain` and refuses further windows, as the live mode's factory does with streams. The frontend
