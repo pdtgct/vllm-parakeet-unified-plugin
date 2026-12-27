@@ -295,17 +295,43 @@ window's first frame. Before the first kept frame it runs as always, but its lab
 only warm it up. This is an approximation: a window's labels can differ from those of one pass over the whole
 file. The label IDs of all windows are joined and decoded to text once.
 
-**Memory.** A file is not read whole. A window's samples are copied once core has admitted its request, and a cut
-reads the two seconds around it. At most eight windows are in the engine at a time, over all long files, which also
-bounds what a short file waits for.
+**Groups.** The windows of all long files reach the engine in groups. An engine step has a large fixed cost, so
+eight windows in one step take much less time than eight steps of one window. A short file waits for the steps of
+the windows that are already in the engine. The size of the groups therefore depends on whether the server also has
+ordinary files, those that core's transcription service takes:
 
-**A full engine.** Core refuses a request while every slot is taken. The factory submits such a window again after
-0.1 s, then after twice as long each time, up to 1 s. A window that core admitted is never sent again. A window has
-120 s from its first submission.
+| | Windows in a group | Groups at once |
+|---|---|---|
+| No ordinary file in the last 10 s | 8 | 2 |
+| An ordinary file in the last 10 s | 4 | 1 |
+
+- Files take turns, one window each, and the turns continue from group to group.
+- A group starts when a file arrives or an earlier group's time is up, while fewer groups count than the table
+  allows. A group counts until 0.3 s after its last window ended, however it ended. A short file that waits for the
+  same step reaches the engine in that time.
+- When the engine holds no window, it takes the first one of a group alone, because it starts at once. The second
+  group then waits until 0.3 s after that window ended, so that it enters one step whole.
+- A group in the engine is not withdrawn. After an ordinary file arrives, the first group of 4 waits for both groups
+  of 8. At most 16 windows are in the engine at any time.
+
+The API process sees every ordinary file in the model's `get_generation_prompt`, which records the time. This needs
+one API server process.
+
+**Slots.** A window is a plain request, sent once. Core queues it while no slot is free. An ordinary file is an
+input-driven stream, which core refuses when the running and waiting requests together reach `--max-num-seqs`, so
+queued windows count against it. A server for long files needs a slot for each file permit of the frontend, 16 for
+the windows and 2 for core's own route: `--max-num-seqs 82` and 83 blocks with 64 file permits. A window has 120 s
+from its submission.
+
+**Memory.** A file is not read whole. A window's samples are copied when it is submitted, and a cut reads the two
+seconds around it. The samples of 16 windows are at most 123 MB in each of the API and engine processes.
 
 **The end.** The result is the complete transcript or an error. When one window fails or is late, or the caller
-cancels, the factory ends the file's other windows. Before `transcribe_file` returns or raises, every generator is
-closed and the abort of each unfinished request is submitted. Core frees the slots when it processes those aborts.
+cancels, the factory ends the file's other windows, and the file gets no further turn. The windows of other files in
+the same group go on. After every end other than a finished output the factory aborts the request itself, because
+core does not abort one that is cancelled while it is being sent. The abort completes even when the file is cancelled
+meanwhile. Before `transcribe_file` returns or raises, the abort of each unfinished request is submitted. Core frees
+the slots when it processes those aborts.
 
 If the submission of an abort itself fails, core may keep that slot. The factory then logs the error, returns it
 from its next `drain` and refuses further windows, as the live mode's factory does with streams. The frontend

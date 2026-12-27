@@ -409,17 +409,15 @@ def test_a_long_file_equals_the_warm_start_of_the_accuracy_check(core):
         for labels, (_, _, done) in zip(got, rows, strict=True):
             done.set_result(labels)
 
-    async def generate(inputs, params, name):
-        async for item in inputs:
-            done = asyncio.get_running_loop().create_future()
-            audio = item.prompt["multi_modal_data"]["audio"]
-            queue.append((audio, params.extra_args[KEPT_FRAMES_KEY], done))
+    async def generate(prompt, params, name):
+        done = asyncio.get_running_loop().create_future()
+        audio = prompt["multi_modal_data"]["audio"]
+        queue.append((audio, params.extra_args[KEPT_FRAMES_KEY], done))
         if len(queue) == 1:
             asyncio.get_running_loop().call_later(0.1, step)
         labels = await done
-        yield SimpleNamespace(
-            outputs=[SimpleNamespace(token_ids=labels, finish_reason="stop")]
-        )
+        output = SimpleNamespace(token_ids=labels, finish_reason="stop")
+        yield SimpleNamespace(outputs=[output], finished=True)
 
     hf_config = SimpleNamespace(prompt_dictionary={"en-US": 0}, audio_chunk_token_id=1)
     factory = WholeFileSessionFactory(
