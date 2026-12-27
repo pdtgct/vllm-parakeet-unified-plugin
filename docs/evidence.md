@@ -369,6 +369,7 @@ LibriSpeech test-clean clip that was already 16 kHz mono. `meeting.wav` was that
 | 7. Check the server's log for `long files are on` | **the line was missing** | 0 |
 | 7. Send `meeting.wav` to the frontend's file route | all 2,436 words | 7 |
 | 7. Start the server again with long recordings turned off | ready | 126 |
+| 7. Check the server's log for `long files are off` | **the line was missing** | 0 |
 | 7. Send `meeting.wav` again | refused with code 400 | 1 |
 
 The run had frontend commit `6ffa194`, whose INFO lines did not reach the server's log. The commit that this page installs,
