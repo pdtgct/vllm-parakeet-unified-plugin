@@ -30,8 +30,8 @@ The check IDs are defined in the
 | [Latency and capacity](#latency-and-capacity-on-an-a40) | A40 | this repository, `2cabde8` |
 | [The float16 encoder](#the-float16-encoder-on-an-a40): OR-17, accuracy, latency and capacity | A40 | this repository, `f08190d` |
 | [Whole files](#whole-files-on-an-a40) with the live server: speed and accuracy | A40 | this repository, `34f558e` (v0.1.0rc2) |
-| [The whole-file mode](#the-whole-file-mode-on-an-a40): OR-23, speed and accuracy | A40 | this repository, `abdbdc9` |
-| [The quick start](#the-quick-start-on-an-a40): its commands as written | A40 | this repository, `75fb00b`; v0.1.0rc2 has the same package code |
+| [The whole-file mode](#the-whole-file-mode-on-an-a40): OR-23, speed and accuracy | A40 | this repository, `abdbdc9`; v0.1.0rc3 has the same package code |
+| [The quick start](#the-quick-start-on-an-a40): its commands as written | A40 | this repository, `51de357`; v0.1.0rc3 has the same package code |
 
 The speech clips are utterances of [LibriSpeech](https://www.openslr.org/12) test-clean (CC BY 4.0). The references come from NeMo
 `fa60262c18` and checkpoint `nvidia/parakeet-unified-en-0.6b` revision `fe53cd88` (SHA-256
@@ -296,7 +296,8 @@ differs in `experimental_encoder_compute_dtype` only.
 - **Routes:** the figures are for `Recognize`. On test-clean, the frontend's file route and core's
   `/v1/audio/transcriptions` gave the same RTFx within 0.5%. On the clip at 32 files, core's route gave 0.96 of it.
 - **Start:** the first start compiles the encoder for seven file lengths, which took 12.6 minutes at float32 and 12.8 with the
-  float16 encoder. A later start with the same compilation cache was ready after 125 s.
+  float16 encoder. A later start with the same compilation cache was ready after 125 s. On another A40 server the first start took 15.3
+  minutes ([below](#the-quick-start-on-an-a40)).
 - **Memory (OR-23):** an idle engine held 2.8 GiB, and its largest step took 7.7 GiB more, below the 7.9 GiB that core had charged. With
   the float16 encoder the two figures are 1.8 and 3.9 GiB.
 - **Compiled against eager (OR-23):** at float32 no label differed between the eager and the compiled engine, between batch sizes, or
@@ -308,22 +309,28 @@ This is one run on one GPU, with read speech. The long files are test-clean utte
 
 ## The quick start on an A40
 
-One run on 2026-12-26 (UTC) of the [quick start](quickstart.md)'s commands at `75fb00b`, cut from the page by a script and
+One run on 2026-12-26 (UTC) of the [quick start](quickstart.md)'s commands at `51de357`, cut from the page by a script and
 run in an empty directory, a new home directory and new virtual environments. Two things differed from the page: the
-plugin's reference `@v0.1.0rc2` was replaced by the commit, because the tag did not exist yet, and `sample.wav` was a
+plugin's reference `@v0.1.0rc3` was replaced by the commit, because the tag did not exist yet, and `sample.wav` was a
 LibriSpeech test-clean clip that was already 16 kHz mono.
 
 | Step | Result | Seconds |
 | --- | --- | --- |
-| 1. Install the vLLM build and the plugin | done | 297 |
-| 2. Download and convert the checkpoint | done | 13 |
-| 3. Serve with `--max-num-seqs 128` | ready | 211 |
-| 4. Check the server | healthy, model listed | 1 |
+| 1. Install the vLLM build and the plugin | done | 287 |
+| 2. Download and convert the checkpoint | done | 12 |
+| 3. Serve with `--max-num-seqs 128` | ready | 220 |
+| 4. Check the server | healthy, model listed | 2 |
 | 5. Stream the file over `/v1/realtime` | the clip's 28 words, no error | 12 |
-| 6. Install the frontend and serve with both plugins | ready, both checks | 101 |
-| 6. Stream the file with NVIDIA's `transcribe_file.py` | the same transcript | 18 |
+| 6. Install the frontend and serve with both plugins | ready, both checks | 105 |
+| 6. Stream the file with NVIDIA's `transcribe_file.py` | the clip's 28 words | 17 |
+| 7. Serve whole files, first start | ready, both checks | 918 |
+| 7. Send the file with NVIDIA's `transcribe_file_offline.py` | the clip's 28 words | 1 |
+| 7. Send it to the frontend's file route | the same transcript | 1 |
+| 7. Send it to vLLM's file route | the same transcript | 1 |
 
-This checks that the page works for one clip, one stream at a time. The run logs are not public.
+Words are compared without case and punctuation. The whole-file mode writes "flour fattened sauce," where the live mode writes
+"flour-fattened sauce". This checks that the page works for one clip, one request at a time. An earlier run of steps 1 to 6 at
+v0.1.0rc2's code passed too. The run logs are not public.
 
 ## Session conformance on CPU
 
@@ -337,10 +344,9 @@ the check.
 
 ## Not measured
 
-- Latency and capacity at other geometries, over the Riva endpoints, with long streams, and over hours.
+- Latency and capacity of live streams at other geometries, over the Riva endpoints, with long streams, and over hours.
 - The Riva endpoints other than `StreamingRecognize` and the two for whole files, with this model on a GPU.
 - Streaming over the Riva endpoints with several clients at once.
 - The float16 encoder with noisy or accented speech, at other geometries, on a second GPU, and above 120 streams.
 - The whole-file mode with noisy or accented speech, on a second GPU, and on recordings that are not joined utterances.
-- GPUs other than the A40, and more than 64 rows in a float32 step on
-  a GPU.
+- GPUs other than the A40, and more than 64 rows in a float32 step of the live mode on a GPU.

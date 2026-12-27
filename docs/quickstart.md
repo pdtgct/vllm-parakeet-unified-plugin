@@ -1,6 +1,6 @@
 # Quick start
 
-This page installs `vllm-parakeet-unified` v0.1.0rc2, converts the published
+This page installs `vllm-parakeet-unified` v0.1.0rc3, converts the published
 [`nvidia/parakeet-unified-en-0.6b`](https://huggingface.co/nvidia/parakeet-unified-en-0.6b) checkpoint,
 serves it from one `vllm serve` process, and streams a WAV file to it. The first five steps use vLLM's own
 `/v1/realtime` WebSocket. Step 6 adds the Riva endpoints. Step 7 starts a server that transcribes whole files
@@ -39,7 +39,7 @@ VLLM_PRECOMPILED_WHEEL_VARIANT=cu132 \
     pip install -e .
 cd ..
 
-pip install "git+https://github.com/pdtgct/vllm-parakeet-unified-plugin.git@v0.1.0rc2"
+pip install "git+https://github.com/pdtgct/vllm-parakeet-unified-plugin.git@v0.1.0rc3"
 ```
 
 The last command also installs the
@@ -172,7 +172,7 @@ WebSocket and a file route to the same server process. Stop the server, install 
 environment, and serve with both plugins listed:
 
 ```bash
-pip install "git+https://github.com/pdtgct/vllm-riva-frontend.git@1f7a89a87dddef521c83a50e36fd95c755414109"
+pip install "git+https://github.com/pdtgct/vllm-riva-frontend.git@e288a77acd3d94425b5af732458d931d36a326b4"
 
 VLLM_PLUGINS=parakeet_unified,riva_frontend \
 vllm serve ./parakeet-unified-converted \
@@ -186,7 +186,7 @@ vllm serve ./parakeet-unified-converted \
     --additional-config '{"riva_frontend": {"grpc_bind": "127.0.0.1:50051"}}'
 ```
 
-That commit is frontend release v0.5.0rc2. The server is ready when both of these commands succeed:
+That commit is frontend release v0.5.0rc3. The server is ready when both of these commands succeed:
 
 ```bash
 curl -sf localhost:8000/ready
@@ -210,7 +210,7 @@ python python-clients/scripts/asr/transcribe_file.py \
     --input-file sample.wav
 ```
 
-The frontend's [deployment guide](https://github.com/pdtgct/vllm-riva-frontend/blob/v0.5.0rc2/docs/deployment.md)
+The frontend's [deployment guide](https://github.com/pdtgct/vllm-riva-frontend/blob/v0.5.0rc3/docs/deployment.md)
 describes its other endpoints and options.
 
 ## 7. Transcribe whole files
@@ -219,19 +219,7 @@ The server above transcribes audio while it arrives, from a short window of rece
 same converted checkpoint has a second mode. It encodes each file once with full context, which is the model's
 offline mode, and decodes many files together. A server runs one mode: this one refuses live streams.
 
-This mode is newer than plugin release v0.1.0rc2 and frontend release v0.5.0rc2, which steps 1 and 6 install. Until
-both have a new release, install the commits that were measured, in the server's environment. The version numbers
-did not change, so pip replaces the packages only with `--force-reinstall`:
-
-```bash
-pip install --force-reinstall --no-deps \
-    "git+https://github.com/pdtgct/vllm-parakeet-unified-plugin.git@abdbdc9b5a0bc9191428560e3c061540e3b7c78c" \
-    "git+https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin.git@7ed1a634c2b4056e1ab6f78c2cabc91f471d181b" \
-    "git+https://github.com/pdtgct/vllm-riva-frontend.git@3bb8b64d707baebc1195d9b92f381ee0ba6610d2"
-```
-
-With frontend v0.5.0rc2, vLLM does not load the frontend on a server without live streams, and says so in its log;
-only vLLM's own file route works there. Stop the server and start this one:
+Stop the server and start this one in the same terminal:
 
 ```bash
 VLLM_PLUGINS=parakeet_unified,riva_frontend \
@@ -260,11 +248,11 @@ vllm serve ./parakeet-unified-converted \
   the difference stays free for vLLM's own route. Up to `max_file_owners` files are held, and
   `load_shed_max_sessions` must be above that.
 
-The first start compiles the encoder for seven file lengths, which took 13 minutes on an A40. Later starts reuse
+The first start compiles the encoder for seven file lengths, which took 13 and 15 minutes on two servers with an A40. Later starts reuse
 the result and took about two. The server is ready when the two commands of step 6 succeed.
 
 Transcribe a file in any of three ways. The first two are the frontend's: Riva gRPC `Recognize`, here with
-NVIDIA's public client from step 6, and the frontend's file route.
+NVIDIA's public client from step 6, in the `riva-client` environment of that step, and the frontend's file route.
 
 ```bash
 python python-clients/scripts/asr/transcribe_file_offline.py \
@@ -313,10 +301,10 @@ duration limits of its own, described in its deployment guide.
 
 ## What has been checked
 
-Every command of steps 1 to 6 ran as written on one A40, in an empty environment, except the `ffmpeg` example and the
-plugin's version, which was this release's commit because the tag did not exist yet. Both clients returned the
-clip's exact words ([evidence](evidence.md#the-quick-start-on-an-a40)). The install took five minutes, the first server start
-three and a half, and the second under two.
+Every command of steps 1 to 7 ran as written on one A40, in an empty environment, except the `ffmpeg` example and
+the plugin's version, which was the release's commit because the tag did not exist yet. All five clients returned the
+clip's words ([evidence](evidence.md#the-quick-start-on-an-a40)). The install took five minutes, the first live server start
+three and a half, the second under two, and the first start for whole files 15.
 
 With step 3's options, an earlier commit served 40 real-time streams over `/v1/realtime` on one A40, with 95% of
 final transcripts within 560 ms ([evidence](evidence.md#latency-and-capacity-on-an-a40)).
@@ -325,8 +313,8 @@ The frontend's two endpoints for whole files were measured on one A40, with the 
 ([evidence](evidence.md#whole-files-on-an-a40)) and with the server of step 7. Apart from these two and `StreamingRecognize`, the Riva
 endpoints have not been run with this model on a GPU, and no test has streamed for several clients at once over the Riva endpoints.
 
-The server of step 7 ran on one A40 with the command above, plus per-step logging. All three routes transcribed
-LibriSpeech test-clean there, called by a benchmark client instead of the commands of step 7
+For the speed and accuracy in step 7, the server ran on one A40 with that step's command, plus per-step logging. All three
+routes transcribed LibriSpeech test-clean there, called by a benchmark client
 ([evidence](evidence.md#the-whole-file-mode-on-an-a40)).
 
 ## Next

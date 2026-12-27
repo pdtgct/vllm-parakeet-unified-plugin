@@ -273,7 +273,7 @@ identity.
 **The frontend.** `create_session_factory` returns a factory whose `open` refuses live streams. It does not
 declare its own file transcription, so the frontend's file entries use core's transcription service. The server
 serves the `transcription` task only. Core loads the frontend there if the frontend declares that task, which its
-releases after v0.5.0rc2 do.
+releases from v0.5.0rc3 do.
 
 The model state replaces four methods of the Nemotron plugin's. Two of them are private to that plugin, and a test
 fails when a change of the pin changes them.

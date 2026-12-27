@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vllm-parakeet-unified"
-version = "0.1.0rc2"
+version = "0.1.0rc3"
 description = "Out-of-tree plugin for buffered streaming Parakeet Unified ASR on vLLM core (RFC 1 + RFC 2 build)."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -21,18 +21,17 @@ dependencies = [
 [project.optional-dependencies]
 test = ["pytest>=8", "soundfile"]
 
-# The frontend this plugin is tested with, by its full commit. It is later than
-# v0.5.0rc2, which users install for the live mode: it also loads on a server
-# that takes files only. The session-entry and whole-file tests use it; it is not a
-# dependency of the package, and a dependency group stays out of the built
-# metadata. soundfile writes and reads the tests' clips. The suite's other
+# The frontend this plugin is tested with, by the full commit of v0.5.0rc3, the
+# release that the quick start installs. The session-entry and whole-file tests
+# use it; it is not a dependency of the package, and a dependency group stays
+# out of the built metadata. soundfile writes and reads the tests' clips. The suite's other
 # third-party imports (torch, numpy, safetensors, tokenizers, sentencepiece,
 # protobuf) are dependencies of vLLM core.
 [dependency-groups]
 test = [
     "pytest>=8",
     "soundfile",
-    "vllm-riva-frontend @ git+https://github.com/pdtgct/vllm-riva-frontend.git@3bb8b64d707baebc1195d9b92f381ee0ba6610d2",
+    "vllm-riva-frontend @ git+https://github.com/pdtgct/vllm-riva-frontend.git@e288a77acd3d94425b5af732458d931d36a326b4",
 ]
 
 [project.entry-points."vllm.general_plugins"]
