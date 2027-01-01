@@ -895,6 +895,38 @@ def test_a_file_reports_the_first_failure_of_its_windows(
     _run(run())
 
 
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_an_engine_death_reaches_drain_if_its_file_is_cancelled(factory, when):
+    """The caller leaves just before the engine's death is seen, or after it, while
+    another window's request is still being aborted."""
+    engine = factory._engine
+    engine.abort_hold = asyncio.Event()
+    dead = EngineDeadError()
+
+    async def run():
+        call = _start(factory, _file(0, 7))
+
+        def answer(first):
+            if first == 2_500 and when == "before":
+                call.cancel()
+            return {1_250: GenerationError("no"), 2_500: dead}.get(first, "stop")
+
+        engine.answer = answer
+        await asyncio.sleep(5)  # The steps take one second each.
+        assert not call.done(), "it waits for the abort"
+        call.cancel()
+        await asyncio.sleep(1)
+        assert not call.done()
+        engine.abort_hold.set()
+        await asyncio.wait({call})
+        assert call.cancelled()
+        assert await factory.drain(0) == [dead]
+        assert await factory.drain(0) == []
+        assert _is_idle(factory)
+
+    _run(run())
+
+
 def test_an_engine_death_after_the_end_of_its_file_reaches_drain(factory):
     """The file has reported another error, so its caller does not learn of it."""
     dead = EngineDeadError()

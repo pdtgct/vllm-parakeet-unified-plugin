@@ -100,6 +100,8 @@ class _File:
         self.error: BaseException | None = None
         #: What :meth:`fail` kept.
         self.failure: BaseException | None = None
+        #: The engine's death, if ``failure`` reports it.
+        self.death: EngineDeadError | None = None
         #: Every window has its labels, or ``error`` is set. A cancellation of the
         #: caller, which awaits this, cancels it at once.
         self.ended: asyncio.Future[None] = asyncio.get_running_loop().create_future()
@@ -180,13 +182,18 @@ class WholeFileSessionFactory:
         self._turns.append(file)
         self._submit_groups()
         try:
-            await file.ended
-        finally:
-            if file in self._turns:
-                self._turns.remove(file)
-            for request in file.requests:
-                _cancel(request)
-            await _wait(file.requests)
+            try:
+                await file.ended
+            finally:
+                if file in self._turns:
+                    self._turns.remove(file)
+                for request in file.requests:
+                    _cancel(request)
+                await _wait(file.requests)
+        except asyncio.CancelledError:
+            if file.death is not None and not self.closed:
+                self._keep_fault("a cancelled file", file.death)
+            raise
         if file.error is not None:
             raise file.error
         # Decoded once: a word can continue over a cut.
@@ -350,7 +357,12 @@ class WholeFileSessionFactory:
         if not isinstance(fault, EngineDeadError):
             self._retirement_failed = True
         elif file.fail(fault):
-            return  # The file's caller receives it.
+            file.death = fault  # The caller receives it, unless it is cancelled.
+            return
+        self._keep_fault(name, fault)
+
+    def _keep_fault(self, name: str, fault: BaseException) -> None:
+        """Log ``fault`` and keep it for the next ``drain``."""
         logger.warning("%s ended with a fault: %r", name, fault, exc_info=fault)
         self._faults.append(fault)
 
