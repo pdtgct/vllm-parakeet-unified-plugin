@@ -98,6 +98,9 @@ class _File:
         self.parts: list[list[int]] = []
         self.requests: set[asyncio.Task[list[int]]] = set()
         self.error: BaseException | None = None
+        #: The first error that ``generate`` raised for a window. Its request ends
+        #: later, once it is aborted, and another window can fail meanwhile.
+        self.failure: BaseException | None = None
         #: Every window has its labels, or ``error`` is set. A cancellation of the
         #: caller, which awaits this, cancels it at once.
         self.ended: asyncio.Future[None] = asyncio.get_running_loop().create_future()
@@ -223,7 +226,7 @@ class WholeFileSessionFactory:
         index = len(file.parts)
         file.parts.append([])
         group.live += 1
-        request = asyncio.ensure_future(self._request(file.samples, window))
+        request = asyncio.ensure_future(self._request(file, window))
         self._requests.add(request)
         file.requests.add(request)
         loop = asyncio.get_running_loop()
@@ -234,7 +237,7 @@ class WholeFileSessionFactory:
             self._requests.discard(request)
             file.requests.discard(request)
             if (error := self._window_error(request)) is not None:
-                file.end(error)
+                file.end(error if file.failure is None else file.failure)
             else:
                 file.parts[index] = request.result()
                 if file.next is None and not file.requests:
@@ -261,14 +264,11 @@ class WholeFileSessionFactory:
             )
         if (error := request.exception()) is None:
             return None
-        reported = _session_error(error)
-        if reported is not error:
-            reported.__cause__ = error
-        return reported
+        return _reported(error)
 
     # --------------------------------------------------------------- requests
 
-    async def _request(self, samples: np.ndarray, window: Window) -> list[int]:
+    async def _request(self, file: _File, window: Window) -> list[int]:
         """The kept labels of ``window``, by one engine request. Core queues it
         while no slot is free, so it is sent once."""
         params = SamplingParams(
@@ -279,7 +279,7 @@ class WholeFileSessionFactory:
             extra_args=window.extra_args,
         )
         token = int(self._model_config.hf_config.audio_chunk_token_id)
-        prompt = file_prompt(np.array(samples[window.start : window.stop]), token)
+        prompt = file_prompt(np.array(file.samples[window.start : window.stop]), token)
         name = f"window-{uuid.uuid4()}"
         labels: list[int] = []
         reason, finished = None, False
@@ -292,12 +292,14 @@ class WholeFileSessionFactory:
             if not finished:
                 raise SessionFailed("abnormal_end", "a window did not finish")
         except BaseException as error:
+            if file.failure is None and isinstance(error, Exception):
+                file.failure = _reported(error)
             await self._retire(name, error)
             raise
         if reason == "abort":
             # Nothing here aborts a request whose output is still read, so the
             # engine did. While it shuts down it ends every new request so, and
-            # with no shutdown timeout the running ones too.
+            # without a shutdown timeout the running ones too.
             raise SessionRefused(
                 "engine_shutting_down", "the engine aborted a window's request"
             )
@@ -412,6 +414,14 @@ def _failed_abort(name: str, error: BaseException) -> BaseException | None:
             f"{name}: the abort of the request was interrupted"
         )
     return None if isinstance(error, _GENERATE_ERRORS) else error
+
+
+def _reported(error: BaseException) -> BaseException:
+    """``error`` of a window as its file reports it."""
+    reported = _session_error(error)
+    if reported is not error:
+        reported.__cause__ = error
+    return reported
 
 
 def _session_error(error: BaseException) -> BaseException:

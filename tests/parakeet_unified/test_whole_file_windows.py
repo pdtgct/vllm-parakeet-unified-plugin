@@ -867,14 +867,25 @@ def test_a_failed_window_fails_the_file(factory, answer, reason):
     _run(run())
 
 
+def test_a_file_reports_the_first_failure_of_its_windows(factory):
+    """The second window's request is still being aborted when the third ends."""
+    answers = {1_250: GenerationError("the first failure"), 2_500: "abort"}
+    factory._engine.answer = lambda first: answers.get(first, "stop")
+    with pytest.raises(SessionFailed, match="the first failure") as caught:
+        _run(_transcribe(factory, _file(0, 7)))
+    assert caught.value.reason == "rejected_input"
+    assert isinstance(caught.value.__cause__, GenerationError)
+    assert _is_idle(factory)
+
+
 def test_a_window_that_ends_without_a_result_fails_the_file(factory, monkeypatch):
     """Not a transcript with a gap."""
     request = factory._request
 
-    async def lost(samples, window):
+    async def lost(file, window):
         if window.start == 1_250 * FRAME:
             raise asyncio.CancelledError
-        return await request(samples, window)
+        return await request(file, window)
 
     monkeypatch.setattr(factory, "_request", lost)
     with pytest.raises(SessionFailed) as caught:

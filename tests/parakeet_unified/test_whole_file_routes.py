@@ -511,7 +511,6 @@ def test_a_file_refused_during_shutdown_can_be_sent_again(
     options = {"max_concurrent_files": 3, "long_file_min_free_bytes": 1}
     started = s.Server(model_dir, frontend=options)
     engine = started.engine
-    unfinished = engine.output_processor.get_num_unfinished_requests
 
     async def run() -> str | None:
         await engine.collective_rpc("hold_steps", args=(str(held),))
@@ -523,9 +522,10 @@ def test_a_file_refused_during_shutdown_can_be_sent_again(
             reason = output.outputs[0].finish_reason
         return reason
 
-    def wait_for(condition) -> None:
+    def wait_for(arrivals: str) -> None:
+        arrived = held.with_suffix(".arrived")
         deadline = time.monotonic() + 60
-        while not condition():
+        while not arrived.exists() or arrived.read_text() != arrivals:
             assert time.monotonic() < deadline
             time.sleep(0.01)
 
@@ -533,19 +533,15 @@ def test_a_file_refused_during_shutdown_can_be_sent_again(
         with ThreadPoolExecutor(4) as threads:
             try:
                 running = threads.submit(started.run, run())
-                wait_for(held.with_suffix(".reached").exists)
+                wait_for("1 0")
                 [process] = engine.engine_core.resources.engine_manager.processes
                 process.terminate()
-                files = [
-                    threads.submit(_post, started, FRONTEND, pcm)
-                    for pcm in (long, ordinary)
-                ]
+                files = [threads.submit(_post, started, FRONTEND, ordinary)]
                 recognize = threads.submit(_recognize, started, ordinary)
-                # The windows of the long file, and a call to the engine for each
-                # of the two others.
-                wait_for(lambda: unfinished() > 1)
-                wait_for(lambda: len(engine.engine_core.utility_results) == 2)
-                time.sleep(0.5)  # They are on their way to the engine.
+                wait_for("1 2")  # A call to the engine for each.
+                files.append(threads.submit(_post, started, FRONTEND, long))
+                # A request for each window of the long file's first group.
+                wait_for(f"{1 + session.SHARED[0]} 2")
             finally:
                 held.unlink()
             assert running.result() == "stop", "the engine ends what it has"

@@ -13,12 +13,15 @@ from __future__ import annotations
 import dataclasses
 import threading
 import time
+import traceback
+from collections import Counter
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import torch
+from vllm.v1.engine.core import EngineCoreProc
 from vllm.v1.executor.abstract import Executor
 from vllm.v1.worker.worker_base import WorkerBase
 
@@ -271,6 +274,22 @@ _IGNORED = {
 }
 
 
+def _count_arrivals() -> Counter[str]:
+    """Count by type what reaches the input queue of the engine that calls this,
+    from now on. The engine reads that queue between steps."""
+    callers = (frame.f_locals.get("self") for frame, _ in traceback.walk_stack(None))
+    engine = next(caller for caller in callers if isinstance(caller, EngineCoreProc))
+    arrived: Counter[str] = Counter()
+    put = engine.input_queue.put_nowait
+
+    def put_nowait(item: Any) -> None:
+        put(item)
+        arrived[item[0].name] += 1
+
+    engine.input_queue.put_nowait = put_nowait
+    return arrived
+
+
 class HarnessExecutor(Executor):
     """Runs a step on one worker thread, so that core can schedule the next
     step while it runs."""
@@ -283,6 +302,7 @@ class HarnessExecutor(Executor):
         self.gate.set()
         #: The gate for a test in another process (``hold_steps``).
         self._held: Path | None = None
+        self._arrived: Counter[str] = Counter()
         self._pending: list[Any] = []
         #: The most steps core ever had in flight.
         self.most_in_flight = 0
@@ -306,6 +326,7 @@ class HarnessExecutor(Executor):
         if method == "extensible_kv_cache_unsupported_reason":
             return ["the test executor has none"]
         if method == "hold_steps":
+            self._arrived = _count_arrivals()
             self._held = Path(args[0])
             return [None]
         call = getattr(self.worker, method)
@@ -335,11 +356,14 @@ class HarnessExecutor(Executor):
 
     def _wait_while_held(self) -> None:
         """After ``hold_steps(path)``, each step waits while the file ``path``
-        exists, and creates ``path`` with the suffix ``.reached`` first."""
-        if self._held is not None:
-            self._held.with_suffix(".reached").touch()
-            while self._held.exists():
-                time.sleep(0.01)
+        exists. Meanwhile ``path`` with the suffix ``.arrived`` tells how many
+        requests and calls have reached the engine since."""
+        if self._held is None:
+            return
+        arrived = self._held.with_suffix(".arrived")
+        while self._held.exists():
+            arrived.write_text(f"{self._arrived['ADD']} {self._arrived['UTILITY']}")
+            time.sleep(0.01)
 
     def sample_tokens(self, grammar_output: Any, non_block: bool = False) -> Any:
         del grammar_output
