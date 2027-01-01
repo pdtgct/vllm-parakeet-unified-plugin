@@ -345,8 +345,8 @@ each also as an environment variable.
 Every command of steps 1 to 7 ran as written on one A40 for v0.1.0rc4, in an empty environment, with three exceptions: the
 `ffmpeg` example, the commands that name another directory for long recordings, and the plugin's version, which was a commit because
 the tag did not exist yet. Every client returned the clip's words, and a recording of 15 minutes came back complete.
-That run had an earlier commit of the frontend, whose log lacked the line `long files are on`; the commit installed here
-prints it ([evidence](evidence.md#the-quick-start-on-an-a40)). The install took five minutes, the first live server start
+The server's log had the lines `long files are on` and, after the switch, `long files are off`
+([evidence](evidence.md#the-quick-start-on-an-a40)). The install took five minutes, the first live server start
 three and a half, the second under two, and the first start for whole files 15.
 
 With step 3's options, an earlier commit served 40 real-time streams over `/v1/realtime` on one A40, with 95% of
