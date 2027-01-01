@@ -347,6 +347,10 @@ their labels: nothing of the file has been returned, so the client can send it t
 this reason answers 503 or `UNAVAILABLE`; v0.5.0rc4 and older answer an internal error. A pause in the mode `abort` and
 core's recovery from a fault abort running requests too. Core reports all of these alike, so they get the same answer.
 
+Once the engine process has exited, core fails the windows it has registered, but never answers one that still waits to
+be admitted. Frontend v0.5.0rc5 and later therefore ends a file or a stream that waits for the engine about a second after the
+exit, and refuses later ones at once, with 503 or `UNAVAILABLE`; older ones answer at their own time limit.
+
 When the engine returns errors for several windows of a file, the file reports the first. A window that exceeds its
 120 s limit counts only once its request has been aborted. The engine's death replaces any other error, because the
 frontend has to learn of it. If the file cannot report it, because it has ended or its caller was cancelled, the next

@@ -18,6 +18,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -494,38 +495,34 @@ def test_a_second_input_ends_the_request_in_an_error(server, expected):
     assert _recognize(server, pcm) == expected(pcm)
 
 
-# @spec OR-22, OR-24
-def test_a_file_refused_during_shutdown_can_be_sent_again(
-    model_dir, monkeypatch, tmp_path
-):
-    """The engine still works on a request when it is told to shut down, and
-    refuses what has arrived by the time that step ends."""
-    from vllm.sampling_params import RequestOutputKind, SamplingParams
+class HeldServer(s.Server):
+    """A server whose engine holds its next step until ``release``."""
 
-    monkeypatch.setenv("VLLM_PLUGINS", PLUGINS)
-    monkeypatch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
-    # The long file's groups have one size, whatever else the server has had.
-    monkeypatch.setattr(session, "QUIET_SECONDS", math.inf)
-    held = tmp_path / "held"
-    held.touch()
-    long = np.zeros(W.MAX_SAMPLES + 1_600, np.int16)
-    ordinary = long[: W.SAMPLE_RATE]
-    options = {"max_concurrent_files": 3, "long_file_min_free_bytes": 1}
-    started = s.Server(model_dir, frontend=options)
-    engine = started.engine
+    def hold(self, flag: Path) -> None:
+        """Start a request; the engine holds the step that runs it."""
+        self._flag = flag
+        flag.touch()
+        self.running = asyncio.run_coroutine_threadsafe(self._run(), self._loop)
+        self.wait_for("1 0")
 
-    async def run() -> str | None:
-        await engine.collective_rpc("hold_steps", args=(str(held),))
-        prompt = e.file_prompt(started.config, np.zeros(16_000, np.float32))
+    async def _run(self) -> str | None:
+        from vllm.sampling_params import RequestOutputKind, SamplingParams
+
+        await self.engine.collective_rpc("hold_steps", args=(str(self._flag),))
+        prompt = e.file_prompt(self.config, np.zeros(16_000, np.float32))
         params = SamplingParams(
             temperature=0, max_tokens=W.ROW_BOUND, output_kind=RequestOutputKind.DELTA
         )
-        async for output in engine.generate(prompt, params, "running"):
+        async for output in self.engine.generate(prompt, params, "running"):
             reason = output.outputs[0].finish_reason
         return reason
 
-    def wait_for(arrivals: str) -> None:
-        arrived = held.with_suffix(".arrived")
+    def release(self) -> None:
+        self._flag.unlink(missing_ok=True)
+
+    def wait_for(self, arrivals: str) -> None:
+        """Wait until the engine has received these requests and calls."""
+        arrived = self._flag.with_suffix(".arrived")
         deadline = time.monotonic() + 60
         found = ""
         while found != arrivals:
@@ -533,31 +530,90 @@ def test_a_file_refused_during_shutdown_can_be_sent_again(
             time.sleep(0.01)
             found = arrived.read_text() if arrived.exists() else ""
 
+    @property
+    def process(self) -> Any:
+        [process] = self.engine.engine_core.resources.engine_manager.processes
+        return process
+
+
+@pytest.fixture
+def held_server(model_dir, monkeypatch, tmp_path):
+    monkeypatch.setenv("VLLM_PLUGINS", PLUGINS)
+    monkeypatch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
+    # The long file's groups have one size, whatever else the server has had.
+    monkeypatch.setattr(session, "QUIET_SECONDS", math.inf)
+    options = {"max_concurrent_files": 3, "long_file_min_free_bytes": 1}
+    started = HeldServer(model_dir, frontend=options)
     try:
-        with ThreadPoolExecutor(4) as threads:
-            try:
-                running = threads.submit(started.run, run())
-                wait_for("1 0")
-                [process] = engine.engine_core.resources.engine_manager.processes
-                process.terminate()
-                files = [
-                    threads.submit(_post, started, FRONTEND, pcm)
-                    for pcm in (long, ordinary)
-                ]
-                recognize = threads.submit(_recognize, started, ordinary)
-                # A request for each window of the long file's first group, and a
-                # call for each of the two others.
-                wait_for(f"{1 + session.SHARED[0]} 2")
-            finally:
-                held.unlink()
-            assert running.result() == "stop", "the engine ends what it has"
-            for file in files:
-                answer = file.result()
-                assert answer.status_code == 503, answer.text
-                message = answer.json()["error"]["message"]
-                assert message == "service_unavailable: the server is shutting down"
-            error = recognize.exception()
-            assert isinstance(error, grpc.RpcError)
-            assert error.code() is grpc.StatusCode.UNAVAILABLE, error.details()
+        started.hold(tmp_path / "held")
+        yield started
     finally:
+        started.release()
         started.close()
+
+
+LONG = np.zeros(W.MAX_SAMPLES + 1_600, np.int16)
+ORDINARY = LONG[: W.SAMPLE_RATE]
+
+
+def _refused(answer, detail: str) -> None:
+    assert answer.status_code == 503, answer.text
+    assert answer.json()["error"]["message"] == f"service_unavailable: {detail}"
+
+
+def _unavailable(error: BaseException | None) -> None:
+    assert isinstance(error, grpc.RpcError)
+    assert error.code() is grpc.StatusCode.UNAVAILABLE, error.details()
+
+
+# @spec OR-22, OR-24
+def test_a_file_refused_during_shutdown_can_be_sent_again(held_server):
+    """The engine still works on a request when it is told to shut down, and
+    refuses what has arrived by the time that step ends."""
+    with ThreadPoolExecutor(3) as threads:
+        try:
+            held_server.process.terminate()
+            files = [
+                threads.submit(_post, held_server, FRONTEND, pcm)
+                for pcm in (LONG, ORDINARY)
+            ]
+            recognize = threads.submit(_recognize, held_server, ORDINARY)
+            # A request for each window of the long file's first group, and a
+            # call for each of the two others.
+            held_server.wait_for(f"{1 + session.SHARED[0]} 2")
+        finally:
+            held_server.release()
+        assert held_server.running.result(60) == "stop", "the engine ends what it has"
+        for file in files:
+            _refused(file.result(), "the server is shutting down")
+        _unavailable(recognize.exception())
+
+
+# @spec OR-22
+def test_a_file_that_the_exited_engine_left_waiting_can_be_sent_again(held_server):
+    """Core ends no call that waits for an engine that exits. No long file is
+    sent: its failure would close the frontend to files by itself."""
+    from vllm.v1.engine.exceptions import EngineDeadError
+
+    with ThreadPoolExecutor(3) as threads:
+        waiting = [
+            threads.submit(_post, held_server, FRONTEND, ORDINARY, stream=stream)
+            for stream in ("false", "true")
+        ]
+        recognize = threads.submit(_recognize, held_server, ORDINARY)
+        held_server.wait_for("1 3")
+        held_server.process.kill()
+        start = time.monotonic()
+        for file in waiting:
+            _refused(file.result(), "the engine is dead")
+        _unavailable(recognize.exception())
+        assert time.monotonic() - start < 15
+        with pytest.raises(EngineDeadError):
+            held_server.running.result(60)
+    start = time.monotonic()
+    for pcm in (ORDINARY, LONG):
+        _refused(_post(held_server, FRONTEND, pcm), "the frontend is not serving")
+    with pytest.raises(grpc.RpcError) as refused:
+        _recognize(held_server, ORDINARY)
+    _unavailable(refused.value)
+    assert time.monotonic() - start < 15
