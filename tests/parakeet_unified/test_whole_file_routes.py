@@ -562,8 +562,10 @@ def _refused(answer, detail: str) -> None:
 
 
 def _unavailable(error: BaseException | None) -> None:
+    """The frontend refused the call: a lost connection is UNAVAILABLE too."""
     assert isinstance(error, grpc.RpcError)
     assert error.code() is grpc.StatusCode.UNAVAILABLE, error.details()
+    assert error.details().startswith("service_unavailable: "), error.details()
 
 
 # @spec OR-22, OR-24

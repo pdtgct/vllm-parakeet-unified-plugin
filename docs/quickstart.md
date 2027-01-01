@@ -180,7 +180,7 @@ WebSocket and a file route to the same server process. Stop the server, install 
 environment, and serve with both plugins listed:
 
 ```bash
-pip install "git+https://github.com/pdtgct/vllm-riva-frontend.git@ebae6e844ef55e8759a35bb6ba6347ff24fa3840"
+pip install "git+https://github.com/pdtgct/vllm-riva-frontend.git@f1cdcfb5537268011f5e5e5ad1f278960eb52ba1"
 
 VLLM_PLUGINS=parakeet_unified,riva_frontend \
 vllm serve ./parakeet-unified-converted \
