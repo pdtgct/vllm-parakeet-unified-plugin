@@ -22,7 +22,8 @@ lists the names this package imports, under "Modules other plugins import".
   they agree. Move it only in a reviewed pull request that reruns this suite, on CPU and GPU, against the
   new commit.
 - An import of another Nemotron name needs a pinned commit whose list, and the test of that list, carry it.
-- The frontend commit is in `pyproject.toml` and `README.md`; a test checks that they agree.
+- `README.md` and `docs/quickstart.md` install one frontend release; a test checks that they agree. The tests use
+  the commit in `pyproject.toml`, which can be later.
 - Files under `tests/support/` headed "Copied from vllm-nemotron-asr-streaming-plugin c201f17" are trimmed
   copies. Fix a defect in both repositories.
 - Run `ruff check` and `ruff format --check` before a commit.

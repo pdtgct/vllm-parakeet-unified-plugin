@@ -835,7 +835,7 @@ def test_the_end_of_a_request_shows_whether_its_own_abort_failed():
     "answer, reason",
     [
         ("error", "abnormal_end"),
-        ("abort", "abnormal_end"),
+        ("abort", "engine_shutting_down"),
         ("length", "abnormal_end"),
         (GenerationError("Internal server error"), "rejected_input"),
         (EngineDeadError(), "engine_dead"),
@@ -848,7 +848,8 @@ def test_a_failed_window_fails_the_file(factory, answer, reason):
     engine.answer = lambda first: answer if first // 1_250 == 5 else "stop"
 
     async def run():
-        with pytest.raises(SessionFailed) as caught:
+        refused = reason == "engine_shutting_down"
+        with pytest.raises(SessionRefused if refused else SessionFailed) as caught:
             await _transcribe(factory, _file(0, 30))
         assert caught.value.reason == reason
         assert _is_idle(factory)
@@ -866,14 +867,87 @@ def test_a_failed_window_fails_the_file(factory, answer, reason):
     _run(run())
 
 
+@pytest.mark.parametrize(
+    "second, third, reason",
+    [
+        (GenerationError("no"), "abort", "rejected_input"),
+        ("abort", GenerationError("no"), "engine_shutting_down"),
+        ("length", GenerationError("no"), "abnormal_end"),
+        (GenerationError("no"), EngineDeadError(), "engine_dead"),
+        (EngineDeadError(), GenerationError("no"), "engine_dead"),
+    ],
+)
+def test_a_file_reports_the_first_failure_of_its_windows(
+    factory, second, third, reason
+):
+    """Both windows fail in one step, and a request that raised ends only after
+    its abort. The death of the engine comes before any other error."""
+    answers = {1_250: second, 2_500: third}
+    factory._engine.answer = lambda first: answers.get(first, "stop")
+
+    async def run():
+        with pytest.raises((SessionFailed, SessionRefused)) as caught:
+            await _transcribe(factory, _file(0, 7))
+        assert caught.value.reason == reason
+        assert _is_idle(factory)
+        assert await factory.drain(0) == [], "the caller has the only report"
+
+    _run(run())
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_an_engine_death_reaches_drain_if_its_file_is_cancelled(factory, when):
+    """The caller leaves just before the engine's death is seen, or after it, while
+    another window's request is still being aborted."""
+    engine = factory._engine
+    engine.abort_hold = asyncio.Event()
+    dead = EngineDeadError()
+
+    async def run():
+        call = _start(factory, _file(0, 7))
+
+        def answer(first):
+            if first == 2_500 and when == "before":
+                call.cancel()
+            return {1_250: GenerationError("no"), 2_500: dead}.get(first, "stop")
+
+        engine.answer = answer
+        await asyncio.sleep(5)  # The steps take one second each.
+        assert not call.done(), "it waits for the abort"
+        call.cancel()
+        await asyncio.sleep(1)
+        assert not call.done()
+        engine.abort_hold.set()
+        await asyncio.wait({call})
+        assert call.cancelled()
+        assert await factory.drain(0) == [dead]
+        assert await factory.drain(0) == []
+        assert _is_idle(factory)
+
+    _run(run())
+
+
+def test_an_engine_death_after_the_end_of_its_file_reaches_drain(factory):
+    """The file has reported another error, so its caller does not learn of it."""
+    dead = EngineDeadError()
+
+    async def run():
+        file = session._File(_file(0, 7))
+        file.end(SessionFailed("abnormal_end"))
+        await factory._retire(file, "window", dead)
+        assert await factory.drain(0) == [dead]
+
+    _run(run())
+
+
 def test_a_window_that_ends_without_a_result_fails_the_file(factory, monkeypatch):
     """Not a transcript with a gap."""
     request = factory._request
 
-    async def lost(samples, window):
+    async def lost(file, window):
         if window.start == 1_250 * FRAME:
             raise asyncio.CancelledError
-        return await request(samples, window)
+        return await request(file, window)
 
     monkeypatch.setattr(factory, "_request", lost)
     with pytest.raises(SessionFailed) as caught:

@@ -98,6 +98,10 @@ class _File:
         self.parts: list[list[int]] = []
         self.requests: set[asyncio.Task[list[int]]] = set()
         self.error: BaseException | None = None
+        #: What :meth:`fail` kept.
+        self.failure: BaseException | None = None
+        #: The engine's death, if ``failure`` reports it.
+        self.death: EngineDeadError | None = None
         #: Every window has its labels, or ``error`` is set. A cancellation of the
         #: caller, which awaits this, cancels it at once.
         self.ended: asyncio.Future[None] = asyncio.get_running_loop().create_future()
@@ -108,9 +112,24 @@ class _File:
         self.next = next(self._windows, None)
         return window
 
+    def fail(self, error: BaseException) -> bool:
+        """Keep ``error``, which the engine returned for a window, as the one to
+        report, unless an earlier one is kept. The window's request ends later, once
+        it is aborted, and another window can fail meanwhile. The engine's death
+        replaces any other error, because the frontend acts on it. Returns whether
+        the file reports ``error``."""
+        if self.ended.done():
+            return False
+        if self.failure is None or isinstance(error, EngineDeadError):
+            self.failure = _reported(error)
+            return True
+        return False
+
     def end(self, error: BaseException | None = None) -> None:
+        """End the file, with the error that :meth:`fail` kept instead of
+        ``error`` if there is one."""
         if not self.ended.done():
-            self.error = error
+            self.error = error if self.failure is None else self.failure
             self.ended.set_result(None)
 
 
@@ -163,13 +182,18 @@ class WholeFileSessionFactory:
         self._turns.append(file)
         self._submit_groups()
         try:
-            await file.ended
-        finally:
-            if file in self._turns:
-                self._turns.remove(file)
-            for request in file.requests:
-                _cancel(request)
-            await _wait(file.requests)
+            try:
+                await file.ended
+            finally:
+                if file in self._turns:
+                    self._turns.remove(file)
+                for request in file.requests:
+                    _cancel(request)
+                await _wait(file.requests)
+        except asyncio.CancelledError:
+            if file.death is not None and not self.closed:
+                self._keep_fault("a cancelled file", file.death)
+            raise
         if file.error is not None:
             raise file.error
         # Decoded once: a word can continue over a cut.
@@ -223,7 +247,7 @@ class WholeFileSessionFactory:
         index = len(file.parts)
         file.parts.append([])
         group.live += 1
-        request = asyncio.ensure_future(self._request(file.samples, window))
+        request = asyncio.ensure_future(self._request(file, window))
         self._requests.add(request)
         file.requests.add(request)
         loop = asyncio.get_running_loop()
@@ -261,14 +285,11 @@ class WholeFileSessionFactory:
             )
         if (error := request.exception()) is None:
             return None
-        reported = _session_error(error)
-        if reported is not error:
-            reported.__cause__ = error
-        return reported
+        return _reported(error)
 
     # --------------------------------------------------------------- requests
 
-    async def _request(self, samples: np.ndarray, window: Window) -> list[int]:
+    async def _request(self, file: _File, window: Window) -> list[int]:
         """The kept labels of ``window``, by one engine request. Core queues it
         while no slot is free, so it is sent once."""
         params = SamplingParams(
@@ -279,7 +300,7 @@ class WholeFileSessionFactory:
             extra_args=window.extra_args,
         )
         token = int(self._model_config.hf_config.audio_chunk_token_id)
-        prompt = file_prompt(np.array(samples[window.start : window.stop]), token)
+        prompt = file_prompt(np.array(file.samples[window.start : window.stop]), token)
         name = f"window-{uuid.uuid4()}"
         labels: list[int] = []
         reason, finished = None, False
@@ -292,14 +313,26 @@ class WholeFileSessionFactory:
             if not finished:
                 raise SessionFailed("abnormal_end", "a window did not finish")
         except BaseException as error:
-            await self._retire(name, error)
+            if isinstance(error, Exception):
+                file.fail(error)
+            await self._retire(file, name, error)
             raise
-        if reason != "stop":
-            raise SessionFailed("abnormal_end", f"a window ended with {reason!r}")
-        return labels
+        if reason == "stop":
+            return labels
+        if reason == "abort":
+            # Nothing here aborts a request whose output is still read, so the
+            # engine did. While it shuts down it ends every new request so, and
+            # without a shutdown timeout the running ones too.
+            failure: Exception = SessionRefused(
+                "engine_shutting_down", "the engine aborted a window's request"
+            )
+        else:
+            failure = SessionFailed("abnormal_end", f"a window ended with {reason!r}")
+        file.fail(failure)
+        raise failure
 
-    async def _retire(self, name: str, error: BaseException) -> None:
-        """Abort a request that ended with ``error`` before it finished, and
+    async def _retire(self, file: _File, name: str, error: BaseException) -> None:
+        """Abort a request of ``file`` that ended with ``error`` before it finished, and
         return when the abort has been submitted or has failed.
 
         ``generate`` aborts too, but not where a cancellation reaches it while it
@@ -323,11 +356,13 @@ class WholeFileSessionFactory:
             return
         if not isinstance(fault, EngineDeadError):
             self._retirement_failed = True
-        else:
-            request = asyncio.current_task()
-            assert request is not None
-            if not request.cancelling():
-                return  # The file's caller receives it.
+        elif file.fail(fault):
+            file.death = fault  # The caller receives it, unless it is cancelled.
+            return
+        self._keep_fault(name, fault)
+
+    def _keep_fault(self, name: str, fault: BaseException) -> None:
+        """Log ``fault`` and keep it for the next ``drain``."""
         logger.warning("%s ended with a fault: %r", name, fault, exc_info=fault)
         self._faults.append(fault)
 
@@ -407,6 +442,14 @@ def _failed_abort(name: str, error: BaseException) -> BaseException | None:
     return None if isinstance(error, _GENERATE_ERRORS) else error
 
 
+def _reported(error: BaseException) -> BaseException:
+    """``error`` of a window as its file reports it."""
+    reported = _session_error(error)
+    if reported is not error:
+        reported.__cause__ = error
+    return reported
+
+
 def _session_error(error: BaseException) -> BaseException:
     """``error`` of a window as the session errors that the frontend reads."""
     if isinstance(error, (QueueOverflowError, MaxQueuedTokensError)):
@@ -418,6 +461,6 @@ def _session_error(error: BaseException) -> BaseException:
         return SessionFailed("engine_dead")
     if isinstance(error, REQUEST_ERRORS):
         return SessionFailed("rejected_input", str(error))
-    if isinstance(error, SessionFailed):
+    if isinstance(error, (SessionFailed, SessionRefused)):
         return error
     return SessionFailed("abnormal_end", f"a window failed: {error!r}")

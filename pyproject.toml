@@ -21,17 +21,18 @@ dependencies = [
 [project.optional-dependencies]
 test = ["pytest>=8", "soundfile"]
 
-# The frontend this plugin is tested with, by the full commit of v0.5.0rc4, the
-# release that the quick start installs. The session-entry and whole-file tests
-# use it; it is not a dependency of the package, and a dependency group stays
-# out of the built metadata. soundfile writes and reads the tests' clips. The suite's other
+# The frontend this plugin is tested with, by full commit. It is later than
+# v0.5.0rc4, the release that the quick start installs: it answers 503 for a file
+# that is refused at shutdown. The session-entry and whole-file tests use it; it
+# is not a dependency of the package, and a dependency group stays out of the
+# built metadata. soundfile writes and reads the tests' clips. The suite's other
 # third-party imports (torch, numpy, safetensors, tokenizers, sentencepiece,
 # protobuf) are dependencies of vLLM core.
 [dependency-groups]
 test = [
     "pytest>=8",
     "soundfile",
-    "vllm-riva-frontend @ git+https://github.com/pdtgct/vllm-riva-frontend.git@7cc82820733ff29a67ea1ccc4136ada9689a7ad5",
+    "vllm-riva-frontend @ git+https://github.com/pdtgct/vllm-riva-frontend.git@7ef89f066bb517253174ae227de0fb2449c58df3",
 ]
 
 [project.entry-points."vllm.general_plugins"]

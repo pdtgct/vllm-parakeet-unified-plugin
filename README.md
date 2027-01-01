@@ -199,7 +199,7 @@ points. The suite runs on CPU. These tests skip unless their input exists:
 | Offline and buffered numerics against NeMo | `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_CLIPS`, `PARAKEET_UNIFIED_REF`, `PARAKEET_UNIFIED_BUFFERED` |
 | Single modules against NeMo's | NeMo in the environment |
 | Whole files against NeMo's token IDs | `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_CLIPS`, `PARAKEET_UNIFIED_REF`; a larger set with `PARAKEET_UNIFIED_FILES` |
-| Whole files over HTTP and gRPC, `test_whole_file_routes.py` | `vllm-riva-frontend` v0.5.0rc4, which the `test` group installs, and a Python that imports core's API server: 3.12 does, 3.11.5 does not |
+| Whole files over HTTP and gRPC, `test_whole_file_routes.py` | the `vllm-riva-frontend` commit that the `test` group installs, and a Python that imports core's API server: 3.12 does, 3.11.5 does not |
 | `test_whole_file_gpu.py` | A CUDA device, `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_CLIPS`, `PARAKEET_UNIFIED_REF` |
 | `test_serving_gpu.py`, `test_graphs_gpu.py` | A CUDA device, `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_FRAMES` |
 | The float16 encoder at every captured size, in `test_graphs_gpu.py` | A CUDA device, `PARAKEET_UNIFIED_CKPT`, `PARAKEET_UNIFIED_SIZE_REFERENCE` |
