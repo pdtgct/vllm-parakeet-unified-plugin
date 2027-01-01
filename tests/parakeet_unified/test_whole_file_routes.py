@@ -504,6 +504,8 @@ def test_a_file_refused_during_shutdown_can_be_sent_again(
 
     monkeypatch.setenv("VLLM_PLUGINS", PLUGINS)
     monkeypatch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
+    # The long file's groups have one size, whatever else the server has had.
+    monkeypatch.setattr(session, "QUIET_SECONDS", math.inf)
     held = tmp_path / "held"
     held.touch()
     long = np.zeros(W.MAX_SAMPLES + 1_600, np.int16)
@@ -525,9 +527,11 @@ def test_a_file_refused_during_shutdown_can_be_sent_again(
     def wait_for(arrivals: str) -> None:
         arrived = held.with_suffix(".arrived")
         deadline = time.monotonic() + 60
-        while not arrived.exists() or arrived.read_text() != arrivals:
-            assert time.monotonic() < deadline
+        found = ""
+        while found != arrivals:
+            assert time.monotonic() < deadline, f"{found!r} arrived, not {arrivals!r}"
             time.sleep(0.01)
+            found = arrived.read_text() if arrived.exists() else ""
 
     try:
         with ThreadPoolExecutor(4) as threads:
@@ -536,11 +540,13 @@ def test_a_file_refused_during_shutdown_can_be_sent_again(
                 wait_for("1 0")
                 [process] = engine.engine_core.resources.engine_manager.processes
                 process.terminate()
-                files = [threads.submit(_post, started, FRONTEND, ordinary)]
+                files = [
+                    threads.submit(_post, started, FRONTEND, pcm)
+                    for pcm in (long, ordinary)
+                ]
                 recognize = threads.submit(_recognize, started, ordinary)
-                wait_for("1 2")  # A call to the engine for each.
-                files.append(threads.submit(_post, started, FRONTEND, long))
-                # A request for each window of the long file's first group.
+                # A request for each window of the long file's first group, and a
+                # call for each of the two others.
                 wait_for(f"{1 + session.SHARED[0]} 2")
             finally:
                 held.unlink()

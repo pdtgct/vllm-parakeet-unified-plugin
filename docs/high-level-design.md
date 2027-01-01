@@ -347,7 +347,8 @@ their labels: nothing of the file has been returned, so the client can send it t
 this reason answers 503 or `UNAVAILABLE`; v0.5.0rc4 and older answer an internal error. A pause in the mode `abort` and
 core's recovery from a fault abort running requests too. Core reports all of these alike, so they get the same answer.
 
-When several windows of a file fail, the file reports the first failure.
+When the engine returns errors for several windows of a file, the file reports the first. The engine's death is the
+exception: it replaces any other error, because the frontend has to learn of it.
 
 If the submission of an abort itself fails, core may keep that slot. The factory then logs the error, returns it
 from its next `drain` and refuses further windows, as the live mode's factory does with streams. The frontend

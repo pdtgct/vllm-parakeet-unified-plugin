@@ -867,15 +867,45 @@ def test_a_failed_window_fails_the_file(factory, answer, reason):
     _run(run())
 
 
-def test_a_file_reports_the_first_failure_of_its_windows(factory):
-    """The second window's request is still being aborted when the third ends."""
-    answers = {1_250: GenerationError("the first failure"), 2_500: "abort"}
+@pytest.mark.parametrize(
+    "second, third, reason",
+    [
+        (GenerationError("no"), "abort", "rejected_input"),
+        ("abort", GenerationError("no"), "engine_shutting_down"),
+        ("length", GenerationError("no"), "abnormal_end"),
+        (GenerationError("no"), EngineDeadError(), "engine_dead"),
+        (EngineDeadError(), GenerationError("no"), "engine_dead"),
+    ],
+)
+def test_a_file_reports_the_first_failure_of_its_windows(
+    factory, second, third, reason
+):
+    """Both windows fail in one step, and a request that raised ends only after
+    its abort. The death of the engine comes before any other error."""
+    answers = {1_250: second, 2_500: third}
     factory._engine.answer = lambda first: answers.get(first, "stop")
-    with pytest.raises(SessionFailed, match="the first failure") as caught:
-        _run(_transcribe(factory, _file(0, 7)))
-    assert caught.value.reason == "rejected_input"
-    assert isinstance(caught.value.__cause__, GenerationError)
-    assert _is_idle(factory)
+
+    async def run():
+        with pytest.raises((SessionFailed, SessionRefused)) as caught:
+            await _transcribe(factory, _file(0, 7))
+        assert caught.value.reason == reason
+        assert _is_idle(factory)
+        assert await factory.drain(0) == [], "the caller has the only report"
+
+    _run(run())
+
+
+def test_an_engine_death_after_the_end_of_its_file_reaches_drain(factory):
+    """The file has reported another error, so its caller does not learn of it."""
+    dead = EngineDeadError()
+
+    async def run():
+        file = session._File(_file(0, 7))
+        file.end(SessionFailed("abnormal_end"))
+        await factory._retire(file, "window", dead)
+        assert await factory.drain(0) == [dead]
+
+    _run(run())
 
 
 def test_a_window_that_ends_without_a_result_fails_the_file(factory, monkeypatch):
