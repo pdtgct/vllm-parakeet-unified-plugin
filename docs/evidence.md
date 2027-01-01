@@ -350,9 +350,9 @@ This is one server start on one GPU, with one kind of speech. The run logs are n
 
 One run on 2027-01-01 (UTC) of the [quick start](quickstart.md)'s commands at `ec7012c`, the commit of v0.1.0rc4, with frontend
 v0.5.0rc4. A script cut the commands from the page and ran them in an empty directory, a new home directory and new virtual
-environments. Two things differed from the page: the plugin's reference `@v0.1.0rc4` was replaced by the commit, because the tag did
-not exist yet, and `sample.wav` was a LibriSpeech test-clean clip that was already 16 kHz mono. `meeting.wav` was that clip, repeated
-to 908 s and 29 MB.
+environments. Three things differed from the page: the plugin's reference `@v0.1.0rc4` was replaced by the commit, because the tag
+did not exist yet; `sample.wav` was a LibriSpeech test-clean clip that was already 16 kHz mono, so the `ffmpeg` example did not run;
+and the commands that name another directory for long recordings did not run. `meeting.wav` was the clip, repeated to 908 s and 29 MB.
 
 | Step | Result | Seconds |
 | --- | --- | --- |
@@ -374,7 +374,7 @@ to 908 s and 29 MB.
 | 7. Send `meeting.wav` again | refused with code 400 | 1 |
 | 7. Send the short file again | the same transcript | 1 |
 
-A run on 2026-12-27 with an earlier frontend commit had the same transcripts, but its log lacked both `long files` lines. Frontend
+A run on 2026-12-27, with earlier commits of both packages, had the same transcripts, but its log lacked both `long files` lines. Frontend
 v0.5.0rc4 corrects that.
 
 Words are compared without case and punctuation. The whole-file mode writes "flour fattened sauce," where the live mode writes
