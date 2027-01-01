@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -280,6 +281,8 @@ class HarnessExecutor(Executor):
         #: A test clears it to hold the steps that are queued.
         self.gate = threading.Event()
         self.gate.set()
+        #: The gate for a test in another process (``hold_steps``).
+        self._held: Path | None = None
         self._pending: list[Any] = []
         #: The most steps core ever had in flight.
         self.most_in_flight = 0
@@ -302,6 +305,9 @@ class HarnessExecutor(Executor):
             return [None]
         if method == "extensible_kv_cache_unsupported_reason":
             return ["the test executor has none"]
+        if method == "hold_steps":
+            self._held = Path(args[0])
+            return [None]
         call = getattr(self.worker, method)
         if non_block:
             raise NotImplementedError(method)
@@ -310,6 +316,7 @@ class HarnessExecutor(Executor):
     def execute_model(self, scheduler_output: Any, non_block: bool = False) -> Any:
         def run() -> Any:
             self.gate.wait()
+            self._wait_while_held()
             try:
                 return self.worker.step(scheduler_output)
             finally:
@@ -325,6 +332,14 @@ class HarnessExecutor(Executor):
         future: Future[Any] = Future()
         future.set_result(None)
         return future if non_block else None
+
+    def _wait_while_held(self) -> None:
+        """After ``hold_steps(path)``, each step waits while the file ``path``
+        exists, and creates ``path`` with the suffix ``.reached`` first."""
+        if self._held is not None:
+            self._held.with_suffix(".reached").touch()
+            while self._held.exists():
+                time.sleep(0.01)
 
     def sample_tokens(self, grammar_output: Any, non_block: bool = False) -> Any:
         del grammar_output

@@ -294,6 +294,13 @@ class WholeFileSessionFactory:
         except BaseException as error:
             await self._retire(name, error)
             raise
+        if reason == "abort":
+            # Nothing here aborts a request whose output is still read, so the
+            # engine did. While it shuts down it ends every new request so, and
+            # with no shutdown timeout the running ones too.
+            raise SessionRefused(
+                "engine_shutting_down", "the engine aborted a window's request"
+            )
         if reason != "stop":
             raise SessionFailed("abnormal_end", f"a window ended with {reason!r}")
         return labels
@@ -418,6 +425,6 @@ def _session_error(error: BaseException) -> BaseException:
         return SessionFailed("engine_dead")
     if isinstance(error, REQUEST_ERRORS):
         return SessionFailed("rejected_input", str(error))
-    if isinstance(error, SessionFailed):
+    if isinstance(error, (SessionFailed, SessionRefused)):
         return error
     return SessionFailed("abnormal_end", f"a window failed: {error!r}")

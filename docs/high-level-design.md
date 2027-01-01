@@ -337,8 +337,14 @@ core does not abort one that is cancelled while it is being sent. The abort comp
 meanwhile. Before `transcribe_file` returns or raises, the abort of each unfinished request is submitted. Core frees
 the slots when it processes those aborts.
 
-While the engine is paused, core refuses new windows, and the file is refused with `engine_paused`. A pause that
-aborts the running requests ends a file whose window was among them with `abnormal_end`.
+While the engine is paused, core refuses new windows, and the file is refused with `engine_paused`.
+
+While the engine shuts down, core finishes the running requests and ends each new one at once with finish reason
+`abort`. A shutdown timeout of 0 ends the running ones so too. The factory then refuses the file with
+`engine_shutting_down`, also when earlier windows of the file have their labels: nothing of the file has been
+returned, so the client can send it to another server. A frontend that knows this reason answers 503 or
+`UNAVAILABLE`; v0.5.0rc4 and older answer an internal error. A pause that aborts the running requests gives the same
+answer, because core reports both alike.
 
 If the submission of an abort itself fails, core may keep that slot. The factory then logs the error, returns it
 from its next `drain` and refuses further windows, as the live mode's factory does with streams. The frontend

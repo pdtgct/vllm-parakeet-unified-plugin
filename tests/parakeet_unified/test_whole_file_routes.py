@@ -4,8 +4,8 @@
 route.
 
 ``support.whole_file_server`` starts core's API server with the frontend as
-``VLLM_PLUGINS`` loads it; core's task gate is not bypassed. The tests need a
-frontend release from v0.5.0rc4 on."""
+``VLLM_PLUGINS`` loads it; core's task gate is not bypassed. The tests need the
+frontend commit of ``pyproject.toml``'s ``test`` group, or a later one."""
 
 from __future__ import annotations
 
@@ -492,3 +492,70 @@ def test_a_second_input_ends_the_request_in_an_error(server, expected):
     with pytest.raises(GenerationError, match="could not advance"):
         server.run(send(2, "two"))
     assert _recognize(server, pcm) == expected(pcm)
+
+
+# @spec OR-22, OR-24
+def test_a_file_refused_during_shutdown_can_be_sent_again(
+    model_dir, monkeypatch, tmp_path
+):
+    """The engine still works on a request when it is told to shut down, and
+    refuses what has arrived by the time that step ends."""
+    from vllm.sampling_params import RequestOutputKind, SamplingParams
+
+    monkeypatch.setenv("VLLM_PLUGINS", PLUGINS)
+    monkeypatch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
+    held = tmp_path / "held"
+    held.touch()
+    long = np.zeros(W.MAX_SAMPLES + 1_600, np.int16)
+    ordinary = long[: W.SAMPLE_RATE]
+    options = {"max_concurrent_files": 3, "long_file_min_free_bytes": 1}
+    started = s.Server(model_dir, frontend=options)
+    engine = started.engine
+    unfinished = engine.output_processor.get_num_unfinished_requests
+
+    async def run() -> str | None:
+        await engine.collective_rpc("hold_steps", args=(str(held),))
+        prompt = e.file_prompt(started.config, np.zeros(16_000, np.float32))
+        params = SamplingParams(
+            temperature=0, max_tokens=W.ROW_BOUND, output_kind=RequestOutputKind.DELTA
+        )
+        async for output in engine.generate(prompt, params, "running"):
+            reason = output.outputs[0].finish_reason
+        return reason
+
+    def wait_for(condition) -> None:
+        deadline = time.monotonic() + 60
+        while not condition():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
+    try:
+        with ThreadPoolExecutor(4) as threads:
+            try:
+                running = threads.submit(started.run, run())
+                wait_for(held.with_suffix(".reached").exists)
+                [process] = engine.engine_core.resources.engine_manager.processes
+                process.terminate()
+                files = [
+                    threads.submit(_post, started, FRONTEND, pcm)
+                    for pcm in (long, ordinary)
+                ]
+                recognize = threads.submit(_recognize, started, ordinary)
+                # The windows of the long file, and a call to the engine for each
+                # of the two others.
+                wait_for(lambda: unfinished() > 1)
+                wait_for(lambda: len(engine.engine_core.utility_results) == 2)
+                time.sleep(0.5)  # They are on their way to the engine.
+            finally:
+                held.unlink()
+            assert running.result() == "stop", "the engine ends what it has"
+            for file in files:
+                answer = file.result()
+                assert answer.status_code == 503, answer.text
+                message = answer.json()["error"]["message"]
+                assert message == "service_unavailable: the server is shutting down"
+            error = recognize.exception()
+            assert isinstance(error, grpc.RpcError)
+            assert error.code() is grpc.StatusCode.UNAVAILABLE, error.details()
+    finally:
+        started.close()

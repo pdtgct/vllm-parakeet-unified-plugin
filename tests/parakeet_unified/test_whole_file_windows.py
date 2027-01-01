@@ -835,7 +835,7 @@ def test_the_end_of_a_request_shows_whether_its_own_abort_failed():
     "answer, reason",
     [
         ("error", "abnormal_end"),
-        ("abort", "abnormal_end"),
+        ("abort", "engine_shutting_down"),
         ("length", "abnormal_end"),
         (GenerationError("Internal server error"), "rejected_input"),
         (EngineDeadError(), "engine_dead"),
@@ -848,7 +848,8 @@ def test_a_failed_window_fails_the_file(factory, answer, reason):
     engine.answer = lambda first: answer if first // 1_250 == 5 else "stop"
 
     async def run():
-        with pytest.raises(SessionFailed) as caught:
+        refused = reason == "engine_shutting_down"
+        with pytest.raises(SessionRefused if refused else SessionFailed) as caught:
             await _transcribe(factory, _file(0, 30))
         assert caught.value.reason == reason
         assert _is_idle(factory)
