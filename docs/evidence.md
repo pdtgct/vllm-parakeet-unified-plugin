@@ -32,7 +32,7 @@ The check IDs are defined in the
 | [Whole files](#whole-files-on-an-a40) with the live server: speed and accuracy | A40 | this repository, `34f558e` (v0.1.0rc2) |
 | [The whole-file mode](#the-whole-file-mode-on-an-a40): OR-23, speed and accuracy | A40 | this repository, `abdbdc9`; v0.1.0rc3 has the same package code |
 | [Files above vLLM's limits](#files-above-vllms-limits-on-an-a40): accuracy, speed, memory and the wait of short files | A40 | this repository, `5822c80`, and `65bf397` for the GPU tests; v0.1.0rc4 has the package code of `5822c80` |
-| [The quick start](#the-quick-start-on-an-a40): its commands as written | A40 | this repository, `7f8eb40`; v0.1.0rc4 has the same package code |
+| [The quick start](#the-quick-start-on-an-a40): its commands as written | A40 | this repository, `ec7012c`, which is v0.1.0rc4 |
 
 The speech clips are utterances of [LibriSpeech](https://www.openslr.org/12) test-clean (CC BY 4.0). The references come from NeMo
 `fa60262c18` and checkpoint `nvidia/parakeet-unified-en-0.6b` revision `fe53cd88` (SHA-256
@@ -348,32 +348,34 @@ This is one server start on one GPU, with one kind of speech. The run logs are n
 
 ## The quick start on an A40
 
-One run on 2026-12-27 (UTC) of the [quick start](quickstart.md)'s commands at `7f8eb40`, cut from the page by a script and
-run in an empty directory, a new home directory and new virtual environments. Two things differed from the page: the
-plugin's reference `@v0.1.0rc4` was replaced by the commit, because the tag did not exist yet, and `sample.wav` was a
-LibriSpeech test-clean clip that was already 16 kHz mono. `meeting.wav` was that clip, repeated to 908 s and 29 MB.
+One run on 2027-01-01 (UTC) of the [quick start](quickstart.md)'s commands at `ec7012c`, the commit of v0.1.0rc4, with frontend
+v0.5.0rc4. A script cut the commands from the page and ran them in an empty directory, a new home directory and new virtual
+environments. Three things differed from the page: the plugin's reference `@v0.1.0rc4` was replaced by the commit, because the tag
+did not exist yet; `sample.wav` was a LibriSpeech test-clean clip that was already 16 kHz mono, so the `ffmpeg` example did not run;
+and the commands that name another directory for long recordings did not run. `meeting.wav` was the clip, repeated to 908 s and 29 MB.
 
 | Step | Result | Seconds |
 | --- | --- | --- |
-| 1. Install the vLLM build and the plugin | done | 295 |
+| 1. Install the vLLM build and the plugin | done | 320 |
 | 2. Download and convert the checkpoint | done | 14 |
-| 3. Serve with `--max-num-seqs 128` | ready | 215 |
+| 3. Serve with `--max-num-seqs 128` | ready | 206 |
 | 4. Check the server | healthy, model listed | 1 |
 | 5. Stream the file over `/v1/realtime` | the clip's 28 words, no error | 12 |
-| 6. Install the frontend and serve with both plugins | ready, both checks | 100 |
-| 6. Stream the file with NVIDIA's `transcribe_file.py` | the clip's 28 words | 18 |
-| 7. Serve whole files, first start | ready, both checks | 908 |
+| 6. Install the frontend and serve with both plugins | ready, both checks | 105 |
+| 6. Stream the file with NVIDIA's `transcribe_file.py` | the clip's 28 words | 17 |
+| 7. Serve whole files, first start | ready, both checks | 893 |
 | 7. Send the file with NVIDIA's `transcribe_file_offline.py` | the clip's 28 words | 1 |
 | 7. Send it to the frontend's file route | the same transcript | 1 |
 | 7. Send it to vLLM's file route | the same transcript | 1 |
-| 7. Check the server's log for `long files are on` | **the line was missing** | 0 |
-| 7. Send `meeting.wav` to the frontend's file route | all 2,436 words | 7 |
+| 7. Check the server's log for `long files are on` | found | 0 |
+| 7. Send `meeting.wav` to the frontend's file route | all 2,436 words | 11 |
 | 7. Start the server again with long recordings turned off | ready | 126 |
-| 7. Check the server's log for `long files are off` | **the line was missing** | 0 |
+| 7. Check the server's log for `long files are off` | found | 0 |
 | 7. Send `meeting.wav` again | refused with code 400 | 1 |
+| 7. Send the short file again | the same transcript | 1 |
 
-The run had frontend commit `6ffa194`, whose INFO lines did not reach the server's log. The commit that this page installs,
-`7cc8282`, corrects that, and the frontend's tests check it with vLLM's own logging configuration.
+A run on 2026-12-27, with earlier commits of both packages, had the same transcripts, but its log lacked both `long files` lines. Frontend
+v0.5.0rc4 corrects that.
 
 Words are compared without case and punctuation. The whole-file mode writes "flour fattened sauce," where the live mode writes
 "flour-fattened sauce". This checks that the page works for one clip, one request at a time. Earlier runs passed too: steps 1 to 6 at
