@@ -86,8 +86,9 @@ def mark_allowance(labels: int, words: int) -> int:
 
 def longest_mark_run(text: str) -> int:
     """The most punctuation marks with no word between them. None of the 169
-    transcripts of a run on an A40 had two. A symbol such as ``$`` is no mark."""
-    runs = re.findall(r"(?:[,.?!;:]\s*)+", text)
+    transcripts of a run on an A40 had two. These are the marks of the model's
+    tokenizer, without the apostrophe. A symbol such as ``$`` or ``%`` is none."""
+    runs = re.findall(r"(?:[-,.?!:\"]\s*)+", text)
     return max((len("".join(run.split())) for run in runs), default=0)
 
 

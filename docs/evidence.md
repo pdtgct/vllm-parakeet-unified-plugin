@@ -380,10 +380,11 @@ Words are compared without case and punctuation. The whole-file mode writes "flo
 v0.1.0rc2's code, steps 1 to 7, without the long recording, at v0.1.0rc3's, and the whole page at v0.1.0rc4. The run logs are not public.
 
 The 12 GPU tests passed in the same run, and so did the CPU tests of registration, compiled graphs and the whole-file routes.
-With the float16 encoder, one file of 300 s in 169 differed from the float32 transcript in 19 of 1,597 labels. All were commas
-and capitals, and every word was equal. The cause, found on a CPU, is one near tie, between `well` and `Well` where two clips
-meet. In the float32 decoder those two scores are 0.0026 apart, the closest pair in the file, and with that one label forced it
-returns the float16 transcript exactly. The model goes on in the style, with or without punctuation, that it has begun.
+With the float16 encoder, one file of 300 s in 169 differed from the float32 transcript in 19 of 1,597 labels. All were
+capitals, commas and periods, and every word was equal. The cause, found with the float32 model on a CPU, is one near tie,
+between `well` and `Well` where two clips meet. In the float32 decoder those two scores are 0.0026 apart, the closest pair in
+the file, and with that one label forced it returns the float16 transcript exactly. The model goes on in the style, with or
+without punctuation, that it has begun.
 
 ## A failed or stopping engine on an A40
 
@@ -398,6 +399,9 @@ and then killed. Times are from the kill to the answer.
 | Six files waiting: two each on the file route, its event stream and `Recognize` | 503 or `UNAVAILABLE` | 1.3 |
 | A stream sent 0.25 s after the kill | `UNAVAILABLE` | 1.9 |
 | Streams and files sent once the frontend had seen the exit | 503 or `UNAVAILABLE` | at once |
+
+About 1.5 s after the kill in the test with files, and 2 s in the one with streams, the server had closed its ports, and
+clients could no longer connect.
 
 In a second test the engine got `SIGTERM` in place of the kill. The two waiting streams were refused within 10 ms with "the server is
 shutting down". Three streams in progress ended with `INTERNAL`. Four streams that arrived while the process was still exiting
@@ -418,7 +422,7 @@ the check.
 
 - Latency and capacity of live streams at other geometries, over the Riva endpoints, with long streams, and over hours.
 - The Riva endpoints other than `StreamingRecognize` and the two for whole files, with this model on a GPU.
-- Streaming over the Riva endpoints with several clients at once.
+- Speed and accuracy of several streams at once over the Riva endpoints.
 - The float16 encoder with noisy or accented speech, at other geometries, on a second GPU, and above 120 streams.
 - The whole-file mode with noisy or accented speech apart from the five calls, and files of up to 600 s that are not joined utterances.
 - Files above vLLM's limits with the float16 encoder, in compressed formats, and more than eight at once.
