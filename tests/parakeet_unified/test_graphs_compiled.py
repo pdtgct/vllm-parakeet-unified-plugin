@@ -45,12 +45,15 @@ def fresh_dynamo():
 
 
 @pytest.fixture
-def no_nnpack():
-    """NNPACK, a convolution library for CPUs, takes batches of 16 rows or
-    more. The two-row example would bind a frame to fewer than 16 rows."""
-    was = torch.backends.nnpack.set_flags(False)
+def no_cpu_libraries():
+    """PyTorch selects NNPACK for a CPU convolution of fewer than 16 rows, and
+    oneDNN for one of 16 or more. The two-row example would bind a frame to
+    fewer than 16 rows. A GPU uses neither."""
+    nnpack = torch.backends.nnpack.set_flags(False)
+    onednn = torch.backends.mkldnn.set_flags(False)
     yield
-    torch.backends.nnpack.set_flags(*was)
+    torch.backends.mkldnn.set_flags(*onednn)
+    torch.backends.nnpack.set_flags(*nnpack)
 
 
 @pytest.fixture(scope="module")
@@ -140,7 +143,7 @@ def test_the_compiled_arm_equals_the_eager_arm(model):
 
 
 @pytest.mark.parametrize("rows", [8, 64, 128, 256])
-def test_a_server_of_many_rows_compiles_and_serves(model, no_nnpack, rows):
+def test_a_server_of_many_rows_compiles_and_serves(model, no_cpu_libraries, rows):
     """The default capture sizes at row limits up to 256, vLLM's default on
     most GPUs: every cell runs a compiled frame, a full step included."""
     rig = R.Rig(
@@ -166,7 +169,7 @@ needs_compiler = pytest.mark.skipif(
 
 
 @pytest.fixture
-def disk_cache(no_nnpack, tmp_path, monkeypatch):
+def disk_cache(no_cpu_libraries, tmp_path, monkeypatch):
     """Inductor's and AOTAutograd's caches on, in an empty directory."""
     import torch._functorch.config
     import torch._inductor.config

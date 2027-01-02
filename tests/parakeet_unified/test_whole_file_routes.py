@@ -111,14 +111,37 @@ def _post(server, path: str, pcm: np.ndarray, **fields):
     )
 
 
-def _text_of_windows(server, model_dir, audio: np.ndarray) -> str:
-    """The text of a long file: the kept labels of its windows, each alone."""
-    alone, labels = e.reference(model_dir), []
-    for w in windows(audio):
-        labels += alone(audio[w.start : w.stop], w.first, w.end)
-    assert labels
+def _assert_text_of_windows(text: str, server, model_dir, audio: np.ndarray) -> None:
+    """The text of a long file is the kept labels of its windows, each alone.
+
+    The engine encodes windows in batches, which changes the last digits of a
+    CPU's sums, and the random model has near ties. So at most two windows may
+    differ, and their neighbours show that nothing is lost or moved there."""
+    alone = e.reference(model_dir)
     tokenizer = server.engine.renderer.get_tokenizer()
-    return tokenizer.decode(labels, skip_special_tokens=True)
+    parts = [
+        tokenizer.decode(
+            alone(audio[w.start : w.stop], w.first, w.end), skip_special_tokens=True
+        ).split()
+        for w in windows(audio)
+    ]
+    assert all(parts)
+    words, at, changed = text.split(), 0, []
+    for index, part in enumerate(parts):
+        end = at + len(part)
+        if words[at:end] != part:
+            changed.append(index)
+            after = parts[index + 1] if index + 1 < len(parts) else []
+            ends = [
+                n
+                for n in range(max(at, end - 50), min(len(words), end + 50) + 1)
+                if (words[n : n + len(after)] == after if after else n == len(words))
+            ]
+            assert ends, f"window {index} differs, and so does what follows it"
+            end = ends[0]
+        at = end
+    assert at == len(words)
+    assert len(changed) <= 2, changed
 
 
 def _recognize(server, pcm: np.ndarray, **fields):
@@ -299,8 +322,8 @@ def test_the_frontend_s_route_takes_a_file_above_the_limit(server, model_dir):
     pcm = _pcm(W.MAX_SAMPLES + 1_600, seed=10)
     reply = _post(server, FRONTEND, pcm)
     assert reply.status_code == 200, reply.text
-    text = _text_of_windows(server, model_dir, pcm.astype(np.float32) / 32768.0)
-    assert reply.json()["text"].strip() == text.strip() != ""
+    audio = pcm.astype(np.float32) / 32768.0
+    _assert_text_of_windows(reply.json()["text"], server, model_dir, audio)
 
 
 # @spec OR-22
@@ -407,7 +430,7 @@ def test_a_long_file_is_transcribed_beside_short_ones(
     assert len(list(windows(long))) == 11
     assert len(in_flight) == 11 + 1, "each window is sent once"
     assert max(in_flight) >= 8, "no window was queued"
-    assert done.text == _text_of_windows(server, model_dir, long)
+    _assert_text_of_windows(done.text, server, model_dir, long)
     assert done.processed_samples == len(long)
 
 
@@ -561,11 +584,11 @@ def _refused(answer, detail: str) -> None:
     assert answer.json()["error"]["message"] == f"service_unavailable: {detail}"
 
 
-def _unavailable(error: BaseException | None) -> None:
+def _unavailable(error: BaseException | None, detail: str) -> None:
     """The frontend refused the call: a lost connection is UNAVAILABLE too."""
     assert isinstance(error, grpc.RpcError)
     assert error.code() is grpc.StatusCode.UNAVAILABLE, error.details()
-    assert error.details().startswith("service_unavailable: "), error.details()
+    assert error.details() == f"service_unavailable: {detail}"
 
 
 # @spec OR-22, OR-24
@@ -588,7 +611,7 @@ def test_a_file_refused_during_shutdown_can_be_sent_again(held_server):
         assert held_server.running.result(60) == "stop", "the engine ends what it has"
         for file in files:
             _refused(file.result(), "the server is shutting down")
-        _unavailable(recognize.exception())
+        _unavailable(recognize.exception(), "the server is shutting down")
 
 
 # @spec OR-22
@@ -608,7 +631,7 @@ def test_a_file_that_the_exited_engine_left_waiting_can_be_sent_again(held_serve
         start = time.monotonic()
         for file in waiting:
             _refused(file.result(), "the engine is dead")
-        _unavailable(recognize.exception())
+        _unavailable(recognize.exception(), "the engine is dead")
         assert time.monotonic() - start < 15
         with pytest.raises(EngineDeadError):
             held_server.running.result(60)
@@ -617,5 +640,5 @@ def test_a_file_that_the_exited_engine_left_waiting_can_be_sent_again(held_serve
         _refused(_post(held_server, FRONTEND, pcm), "the frontend is not serving")
     with pytest.raises(grpc.RpcError) as refused:
         _recognize(held_server, ORDINARY)
-    _unavailable(refused.value)
+    _unavailable(refused.value, "the frontend is not serving")
     assert time.monotonic() - start < 15

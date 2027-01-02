@@ -36,8 +36,9 @@ are the reference for each step.
 
 Use a fresh virtual environment. The pinned commit of the Nemotron streaming plugin has the same version number as
 that plugin's release v0.2.0rc4 but later code. In an environment that has v0.2.0rc4, pip can keep it, and then the
-server does not start. In the environment of this plugin's v0.1.0rc4, pip can keep that release's commit: the server
-starts, but it answers a live stream that arrives during a shutdown with `INTERNAL` instead of `UNAVAILABLE`.
+server does not start. In an environment of this plugin's v0.1.0rc4, pip can keep the Nemotron commit that v0.1.0rc4
+pins: the server starts, but it answers a live stream that arrives during a shutdown with `INTERNAL` instead of
+`UNAVAILABLE`.
 
 1. Install the core build:
 
