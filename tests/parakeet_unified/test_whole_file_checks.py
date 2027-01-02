@@ -185,8 +185,8 @@ def _marked(text):
     return text.replace("|", ",").split()
 
 
-def _words(labels):
-    return checks.plain_words(" ".join(labels).replace(" ,", ","))
+def _text(labels):
+    return " ".join(labels).replace(" ,", ",")
 
 
 def test_plain_words_drops_marks_and_capitals_and_keeps_the_words():
@@ -205,10 +205,29 @@ def test_changed_marks_count_in_the_total_and_not_against_the_file():
     assert checks.transcript_problems(got, want) == [
         f"long: 8 of {len(plain)} labels differ, more than 2"
     ]
-    assert checks.transcript_problems(got, want, words=_words, **TOTAL) == []
+    assert checks.transcript_problems(got, want, decode=_text, **TOTAL) == []
     everywhere = {name: marked * (len(w) // len(plain)) for name, w in want.items()}
-    (problem,) = checks.transcript_problems(everywhere, want, words=_words, **TOTAL)
-    assert problem.endswith("labels differ, more than 2 in 1,000")
+    problems = checks.transcript_problems(everywhere, want, decode=_text, **TOTAL)
+    assert problems[-1].endswith("labels differ, more than 2 in 1,000")
+
+
+@pytest.mark.parametrize(
+    ("wrong", "said"),
+    [
+        (lambda w: [*w, *[","] * 30], "30 marks follow each other"),
+        (lambda w: [*w[:5], ",", ",", *w[5:]], "2 marks follow each other"),
+        (lambda w: [x for word in w for x in (word, ",")], "labels differ"),
+        (lambda w: [word.title() for word in w], "labels differ"),
+    ],
+    ids=["thirty-commas", "two-commas", "a-comma-after-each-word", "capitals"],
+)
+def test_wrong_marks_fail_in_one_file_within_the_total(wrong, said):
+    plain = _marked(SPOKEN.replace("|", ""))
+    want = {"long": plain, "others": plain * 1_000}
+    got = {**want, "long": wrong(plain)}
+    problems = checks.transcript_problems(got, want, decode=_text, **TOTAL)
+    assert problems and all(p.startswith("long: ") for p in problems)
+    assert said in "; ".join(problems)
 
 
 @pytest.mark.parametrize(
@@ -220,14 +239,14 @@ def test_changed_marks_count_in_the_total_and_not_against_the_file():
         lambda w: [*w[:5], *w[2:]],
         lambda w: [*w[:5], "three", "other", "words", *w[8:]],
         lambda w: w[::-1],
-        lambda w: [","] * len(w),
+        lambda w: [x for word in w[:4] for x in (word, ",")],
     ],
     ids=["head", "tail", "lost", "repeated", "replaced", "order", "marks"],
 )
 def test_wrong_words_fail_where_marks_may_differ(wrong):
     want = {"long": _marked(SPOKEN.replace("|", ""))}
     got = {"long": wrong(want["long"])}
-    (problem,) = checks.transcript_problems(got, want, words=_words)
+    problem, *_ = checks.transcript_problems(got, want, decode=_text)
     assert problem.startswith("long: ")
     assert problem.endswith("words differ, more than 2")
 

@@ -164,14 +164,20 @@ def _edits(got: list[str], want: list[str]) -> int:
     return max(len(got), len(want)) - tail
 
 
+def _new(part: list[str]) -> list[str]:
+    return [*part[:40], "new", *part[41:]]
+
+
 # @spec OR-24
 @pytest.mark.parametrize(
     ("change", "accepted"),
     [
         (lambda w: w, True),
-        (lambda w: [w[0], w[1][:40] + ["new"] + w[1][41:], *w[2:]], True),
+        (lambda w: [w[0], _new(w[1]), *w[2:]], True),
         (lambda w: [*w[:-1], w[-1][:40] + w[-1][41:]], True),
-        (lambda w: [part[:40] + ["new"] + part[41:] for part in w[:3]] + w[3:], False),
+        (lambda w: [_new(p) if n in (0, 2) else p for n, p in enumerate(w)], True),
+        (lambda w: [_new(p) if n in (0, 2, 4) else p for n, p in enumerate(w)], False),
+        (lambda w: [w[0], _new(w[1]), _new(w[2]), *w[3:]], False),
         (lambda w: w[:-1], False),
         (lambda w: w[1:], False),
         (lambda w: [*w[:2], *w[3:]], False),
@@ -187,7 +193,9 @@ def _edits(got: list[str], want: list[str]) -> int:
         "same",
         "one-label",
         "one-label-of-the-last",
+        "two-windows",
         "three-windows",
+        "two-in-a-row",
         "last-lost",
         "first-lost",
         "lost",
@@ -391,6 +399,7 @@ def test_the_frontend_s_route_takes_a_file_above_the_limit(server, model_dir):
     reply = _post(server, FRONTEND, pcm)
     assert reply.status_code == 200, reply.text
     audio = pcm.astype(np.float32) / 32768.0
+    # Exact: no machine has shown a near tie in this file (_assert_windows).
     text = " ".join(_windows_alone(server, model_dir, audio))
     assert reply.json()["text"].strip() == text.strip() != ""
 

@@ -72,9 +72,23 @@ CHANGED_PER_THOUSAND = 2
 def allowance(labels: int) -> int:
     """The most labels one file may have changed: a near tie and the capital
     after it, and as much again for each 500 labels (about 150 s), because the
-    clips return about every 200 s. In the float16 arm this counts words
-    (:func:`plain_words`)."""
+    clips return about every 200 s. The float16 arm allows as many changed
+    words (:func:`plain_words`), and more marks (:func:`mark_allowance`)."""
     return 2 + labels // 500 * 2
+
+
+def mark_allowance(labels: int, words: int) -> int:
+    """The most labels one file may have changed where its marks may change: one
+    for each four words more. A transcript of the files has one mark or capital
+    for each seven words, and a changed style can add some and lose others."""
+    return allowance(labels) + words // 4
+
+
+def longest_mark_run(text: str) -> int:
+    """The most punctuation marks with no word between them. None of the 169
+    transcripts of a run on an A40 had two."""
+    runs = re.findall(r"(?:[^\w\s']\s*)+", text)
+    return max((len("".join(run.split())) for run in runs), default=0)
 
 
 def plain_words(text: str) -> list[str]:
@@ -87,8 +101,9 @@ def plain_words(text: str) -> list[str]:
     300 s file in this way. Its float32 scores of that first label were 0.0026
     apart, the closest in the file, and the float32 decoder returned the float16
     transcript, label for label, when that one label was forced. No word
-    differed. The marks therefore count in the total of all files
-    (:data:`CHANGED_PER_THOUSAND`), and each file's words have the allowance."""
+    differed. Each file's words therefore have the allowance, and its marks the
+    wider :func:`mark_allowance`. They count in the total of all files too
+    (:data:`CHANGED_PER_THOUSAND`)."""
     return re.sub(r"[^\w']+", " ", text.lower()).split()
 
 
@@ -275,12 +290,13 @@ def transcript_problems(
     *,
     changed_per_thousand: float | None = None,
     exact: bool = False,
-    words: Callable[[Sequence[int]], Sequence[str]] | None = None,
+    decode: Callable[[Sequence[int]], str] | None = None,
 ) -> list[str]:
     """``want``'s files in ``got``: each has a transcript, each is within its own
     allowance, and all are within ``changed_per_thousand`` if given. ``exact``
-    allows no difference. With ``words``, which turns labels into words, each
-    file's allowance is for its words and only the total counts the labels."""
+    allows no difference. With ``decode``, the tokenizer, each file's allowance
+    is for its words, its marks may change within :func:`mark_allowance`, and no
+    two marks may follow each other that do not in the reference."""
     problems, changed = [], 0
     for name, labels in want.items():
         if not labels:
@@ -288,16 +304,26 @@ def transcript_problems(
         elif not got.get(name):
             problems.append(f"{name}: no transcript, the reference has {len(labels)}")
         else:
-            count, size, unit = edits(got[name], labels), len(labels), "labels"
+            count = edits(got[name], labels)
             changed += count
-            if words is not None:
-                spoken = words(labels)
-                count, size = edits(words(got[name]), spoken), len(spoken)
-                unit = "words"
-            allowed = 0 if exact else allowance(size)
+            allowed = 0 if exact else allowance(len(labels))
+            if decode is not None:
+                text, reference = decode(got[name]), decode(labels)
+                words = plain_words(reference)
+                wrong = edits(plain_words(text), words)
+                if wrong > allowance(len(words)):
+                    problems.append(
+                        f"{name}: {wrong} of {len(words)} words differ, more than "
+                        f"{allowance(len(words))}"
+                    )
+                run = longest_mark_run(text)
+                if run > max(longest_mark_run(reference), 1):
+                    problems.append(f"{name}: {run} marks follow each other")
+                allowed = mark_allowance(len(labels), len(words))
             if count > allowed:
                 problems.append(
-                    f"{name}: {count} of {size} {unit} differ, more than {allowed}"
+                    f"{name}: {count} of {len(labels)} labels differ, more than "
+                    f"{allowed}"
                 )
     total = sum(map(len, want.values()))
     if (
