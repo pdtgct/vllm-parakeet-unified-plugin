@@ -86,8 +86,9 @@ def mark_allowance(labels: int, words: int) -> int:
 
 def longest_mark_run(text: str) -> int:
     """The most punctuation marks with no word between them. None of the 169
-    transcripts of a run on an A40 had two."""
-    runs = re.findall(r"(?:[^\w\s']\s*)+", text)
+    transcripts of a run on an A40 had two. These are the marks of the model's
+    tokenizer, without the apostrophe. A symbol such as ``$`` or ``%`` is none."""
+    runs = re.findall(r"(?:[-,.?!:\"]\s*)+", text)
     return max((len("".join(run.split())) for run in runs), default=0)
 
 
@@ -296,7 +297,10 @@ def transcript_problems(
     allowance, and all are within ``changed_per_thousand`` if given. ``exact``
     allows no difference. With ``decode``, the tokenizer, each file's allowance
     is for its words, its marks may change within :func:`mark_allowance`, and no
-    two marks may follow each other that do not in the reference."""
+    two marks may follow each other that do not in the reference. It has no
+    meaning together with ``exact``."""
+    if exact and decode is not None:
+        raise ValueError("exact compares labels, decode words")
     problems, changed = [], 0
     for name, labels in want.items():
         if not labels:

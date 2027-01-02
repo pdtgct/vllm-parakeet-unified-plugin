@@ -206,9 +206,20 @@ def test_changed_marks_count_in_the_total_and_not_against_the_file():
         f"long: 8 of {len(plain)} labels differ, more than 2"
     ]
     assert checks.transcript_problems(got, want, decode=_text, **TOTAL) == []
-    everywhere = {name: marked * (len(w) // len(plain)) for name, w in want.items()}
-    problems = checks.transcript_problems(everywhere, want, decode=_text, **TOTAL)
-    assert problems[-1].endswith("labels differ, more than 2 in 1,000")
+    # Each file within its own allowance, the total above its own.
+    few = _marked(SPOKEN.replace("|", "", 4))
+    everywhere = {name: few * (len(w) // len(plain)) for name, w in want.items()}
+    (problem,) = checks.transcript_problems(everywhere, want, decode=_text, **TOTAL)
+    assert problem.endswith("labels differ, more than 2 in 1,000")
+
+
+def test_a_symbol_is_no_mark_and_an_exact_comparison_takes_no_decoder():
+    assert checks.longest_mark_run("It costs, $5: that is 5%, then.") == 1
+    assert checks.longest_mark_run("a top-heavy hat.") == 1
+    for mark in '-,.?!:"':
+        assert checks.longest_mark_run(f"Well{mark}{mark} {mark} now") == 3
+    with pytest.raises(ValueError, match="exact"):
+        checks.transcript_problems({}, {}, exact=True, decode=_text)
 
 
 @pytest.mark.parametrize(

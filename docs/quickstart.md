@@ -350,19 +350,20 @@ each also as an environment variable.
 
 ## What has been checked
 
-Every command of steps 1 to 7 ran as written on one A40 for v0.1.0rc4, in an empty environment, with three exceptions: the
+Every command of steps 1 to 7 ran as written on one A40 for v0.1.0rc5, in an empty environment, with three exceptions: the
 `ffmpeg` example, the commands that name another directory for long recordings, and the plugin's version, which was a commit because
 the tag did not exist yet. Every client returned the clip's words, and a recording of 15 minutes came back complete.
 The server's log had the lines `long files are on` and, after the switch, `long files are off`
-([evidence](evidence.md#the-quick-start-on-an-a40)). The install took five minutes, the first live server start
-three and a half, the second under two, and the first start for whole files 15.
+([evidence](evidence.md#the-quick-start-on-an-a40)). The install took seven minutes, the first live server start
+more than three, the second under two, and the first start for whole files 14.
 
 With step 3's options, an earlier commit served 40 real-time streams over `/v1/realtime` on one A40, with 95% of
 final transcripts within 560 ms ([evidence](evidence.md#latency-and-capacity-on-an-a40)).
 
 The frontend's two endpoints for whole files were measured on one A40, with the live server
 ([evidence](evidence.md#whole-files-on-an-a40)) and with the server of step 7. Apart from these two and `StreamingRecognize`, the Riva
-endpoints have not been run with this model on a GPU, and no test has streamed for several clients at once over the Riva endpoints.
+endpoints have not been run with this model on a GPU. Speed and accuracy have not been measured with several streams at once over
+the Riva endpoints.
 
 For the speed and accuracy in step 7, the server ran on one A40 with that step's command, plus per-step logging. All three
 routes transcribed LibriSpeech test-clean there, called by a benchmark client
