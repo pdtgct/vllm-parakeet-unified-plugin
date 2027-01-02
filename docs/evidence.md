@@ -32,7 +32,8 @@ The check IDs are defined in the
 | [Whole files](#whole-files-on-an-a40) with the live server: speed and accuracy | A40 | this repository, `34f558e` (v0.1.0rc2) |
 | [The whole-file mode](#the-whole-file-mode-on-an-a40): OR-23, speed and accuracy | A40 | this repository, `abdbdc9`; v0.1.0rc3 has the same package code |
 | [Files above vLLM's limits](#files-above-vllms-limits-on-an-a40): accuracy, speed, memory and the wait of short files | A40 | this repository, `5822c80`, and `65bf397` for the GPU tests; v0.1.0rc4 has the package code of `5822c80` |
-| [The quick start](#the-quick-start-on-an-a40): its commands as written | A40 | this repository, `ec7012c`, which is v0.1.0rc4 |
+| [The quick start](#the-quick-start-on-an-a40): its commands as written, and the GPU tests | A40 | this repository, `d15d14c`, which is v0.1.0rc5 |
+| [A failed or stopping engine](#a-failed-or-stopping-engine-on-an-a40): what clients get | A40 | this repository, `d15d14c`, which is v0.1.0rc5 |
 
 The speech clips are utterances of [LibriSpeech](https://www.openslr.org/12) test-clean (CC BY 4.0). The references come from NeMo
 `fa60262c18` and checkpoint `nvidia/parakeet-unified-en-0.6b` revision `fe53cd88` (SHA-256
@@ -348,38 +349,60 @@ This is one server start on one GPU, with one kind of speech. The run logs are n
 
 ## The quick start on an A40
 
-One run on 2027-01-01 (UTC) of the [quick start](quickstart.md)'s commands at `ec7012c`, the commit of v0.1.0rc4, with frontend
-v0.5.0rc4. A script cut the commands from the page and ran them in an empty directory, a new home directory and new virtual
-environments. Three things differed from the page: the plugin's reference `@v0.1.0rc4` was replaced by the commit, because the tag
+One run on 2027-01-02 (UTC) of the [quick start](quickstart.md)'s commands at `d15d14c`, the commit of v0.1.0rc5, with frontend
+v0.5.0rc5. A script cut the commands from the page and ran them in an empty directory, a new home directory and new virtual
+environments. Three things differed from the page: the plugin's reference `@v0.1.0rc5` was replaced by the commit, because the tag
 did not exist yet; `sample.wav` was a LibriSpeech test-clean clip that was already 16 kHz mono, so the `ffmpeg` example did not run;
 and the commands that name another directory for long recordings did not run. `meeting.wav` was the clip, repeated to 908 s and 29 MB.
 
 | Step | Result | Seconds |
 | --- | --- | --- |
-| 1. Install the vLLM build and the plugin | done | 320 |
-| 2. Download and convert the checkpoint | done | 14 |
-| 3. Serve with `--max-num-seqs 128` | ready | 206 |
+| 1. Install the vLLM build and the plugin | done | 422 |
+| 2. Download and convert the checkpoint | done | 11 |
+| 3. Serve with `--max-num-seqs 128` | ready | 196 |
 | 4. Check the server | healthy, model listed | 1 |
 | 5. Stream the file over `/v1/realtime` | the clip's 28 words, no error | 12 |
-| 6. Install the frontend and serve with both plugins | ready, both checks | 105 |
+| 6. Install the frontend and serve with both plugins | ready, both checks | 96 |
 | 6. Stream the file with NVIDIA's `transcribe_file.py` | the clip's 28 words | 17 |
-| 7. Serve whole files, first start | ready, both checks | 893 |
-| 7. Send the file with NVIDIA's `transcribe_file_offline.py` | the clip's 28 words | 1 |
+| 7. Serve whole files, first start | ready, both checks | 858 |
+| 7. Send the file with NVIDIA's `transcribe_file_offline.py` | the clip's 28 words | 2 |
 | 7. Send it to the frontend's file route | the same transcript | 1 |
 | 7. Send it to vLLM's file route | the same transcript | 1 |
 | 7. Check the server's log for `long files are on` | found | 0 |
-| 7. Send `meeting.wav` to the frontend's file route | all 2,436 words | 11 |
-| 7. Start the server again with long recordings turned off | ready | 126 |
+| 7. Send `meeting.wav` to the frontend's file route | all 2,436 words | 7 |
+| 7. Start the server again with long recordings turned off | ready | 115 |
 | 7. Check the server's log for `long files are off` | found | 0 |
 | 7. Send `meeting.wav` again | refused with code 400 | 1 |
 | 7. Send the short file again | the same transcript | 1 |
 
-A run on 2026-12-27, with earlier commits of both packages, had the same transcripts, but its log lacked both `long files` lines. Frontend
-v0.5.0rc4 corrects that.
-
 Words are compared without case and punctuation. The whole-file mode writes "flour fattened sauce," where the live mode writes
 "flour-fattened sauce". This checks that the page works for one clip, one request at a time. Earlier runs passed too: steps 1 to 6 at
-v0.1.0rc2's code, and steps 1 to 7, without the long recording, at v0.1.0rc3's. The run logs are not public.
+v0.1.0rc2's code, steps 1 to 7, without the long recording, at v0.1.0rc3's, and the whole page at v0.1.0rc4. The run logs are not public.
+
+The 12 GPU tests passed in the same run, and so did the CPU tests of registration, compiled graphs and the whole-file routes. With
+the float16 encoder, one file of 300 s in 169 differed from the float32 transcript in 19 of 1,597 labels. All were commas and capitals,
+and every word was equal. The cause, found on a CPU, is one near tie, between `well` and `Well` where two clips meet. In the float32 decoder those
+two scores are 0.0026 apart, the closest pair in the file, and with that one label forced it returns the float16 transcript exactly.
+The model goes on in the style, with or without punctuation, that it has begun.
+
+## A failed or stopping engine on an A40
+
+The same machine and commits, after the quick start. The engine process was stopped with `SIGSTOP`, so that requests waited for it,
+and then killed. Times are from the kill to the answer.
+
+| Request | Answer | Seconds |
+| --- | --- | --- |
+| Three live streams in progress | `UNAVAILABLE` | 0.35 |
+| Two live streams waiting to open | `UNAVAILABLE` | 1.9 |
+| A recording of 908 s in progress | 503 | 0.31 |
+| Six files waiting: two each on the file route, its event stream and `Recognize` | 503 or `UNAVAILABLE` | 1.3 |
+| A stream sent 0.25 s after the kill | `UNAVAILABLE` | 1.9 |
+| Streams and files sent once the frontend had seen the exit | 503 or `UNAVAILABLE` | at once |
+
+In a second test the engine got `SIGTERM` in place of the kill. The two waiting streams were refused within 10 ms with "the server is
+shutting down". Three streams in progress ended with `INTERNAL`. Four streams that arrived while the process was still exiting
+waited 3.7 to 4.4 s for its end and then got `UNAVAILABLE`, because neither vLLM nor the frontend can tell an exiting engine from a
+busy one.
 
 ## Session conformance on CPU
 
