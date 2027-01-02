@@ -173,6 +173,84 @@ def test_one_label_fails_where_none_may_differ():
     assert problems == ["f3: 1 of 100 labels differ, more than 0"]
 
 
+#: A label for each word or mark, as the model's tokenizer has them.
+SPOKEN = (
+    "a measure of actual grace | well | now | Ennis | I declare you have a head"
+    " | he tried to think how it could be | but the dusk covered his thoughts | "
+)
+
+
+def _marked(text):
+    """``text`` as labels, with a comma at every bar."""
+    return text.replace("|", ",").split()
+
+
+def _text(labels):
+    return " ".join(labels).replace(" ,", ",")
+
+
+def test_plain_words_drops_marks_and_capitals_and_keeps_the_words():
+    text = "Well now, Ennis. It's top-heavy: isn't it?"
+    want = ["well", "now", "ennis", "it's", "top", "heavy", "isn't", "it"]
+    assert checks.plain_words(text) == want
+    assert checks.plain_words(" , . ") == []
+
+
+def test_changed_marks_count_in_the_total_and_not_against_the_file():
+    plain = _marked(SPOKEN.replace("|", ""))
+    marked = _marked(SPOKEN)
+    marked[marked.index("well")] = "Well"
+    want = {"long": plain, **{f"f{n}": plain * 30 for n in range(5)}}
+    got = {**want, "long": marked}
+    assert checks.transcript_problems(got, want) == [
+        f"long: 8 of {len(plain)} labels differ, more than 2"
+    ]
+    assert checks.transcript_problems(got, want, decode=_text, **TOTAL) == []
+    everywhere = {name: marked * (len(w) // len(plain)) for name, w in want.items()}
+    problems = checks.transcript_problems(everywhere, want, decode=_text, **TOTAL)
+    assert problems[-1].endswith("labels differ, more than 2 in 1,000")
+
+
+@pytest.mark.parametrize(
+    ("wrong", "said"),
+    [
+        (lambda w: [*w, *[","] * 30], "30 marks follow each other"),
+        (lambda w: [*w[:5], ",", ",", *w[5:]], "2 marks follow each other"),
+        (lambda w: [x for word in w for x in (word, ",")], "labels differ"),
+        (lambda w: [word.title() for word in w], "labels differ"),
+    ],
+    ids=["thirty-commas", "two-commas", "a-comma-after-each-word", "capitals"],
+)
+def test_wrong_marks_fail_in_one_file_within_the_total(wrong, said):
+    plain = _marked(SPOKEN.replace("|", ""))
+    want = {"long": plain, "others": plain * 1_000}
+    got = {**want, "long": wrong(plain)}
+    problems = checks.transcript_problems(got, want, decode=_text, **TOTAL)
+    assert problems and all(p.startswith("long: ") for p in problems)
+    assert said in "; ".join(problems)
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        lambda w: w[3:],
+        lambda w: w[:-3],
+        lambda w: [*w[:5], *w[8:]],
+        lambda w: [*w[:5], *w[2:]],
+        lambda w: [*w[:5], "three", "other", "words", *w[8:]],
+        lambda w: w[::-1],
+        lambda w: [x for word in w[:4] for x in (word, ",")],
+    ],
+    ids=["head", "tail", "lost", "repeated", "replaced", "order", "marks"],
+)
+def test_wrong_words_fail_where_marks_may_differ(wrong):
+    want = {"long": _marked(SPOKEN.replace("|", ""))}
+    got = {"long": wrong(want["long"])}
+    problem, *_ = checks.transcript_problems(got, want, decode=_text)
+    assert problem.startswith("long: ")
+    assert problem.endswith("words differ, more than 2")
+
+
 def test_a_reference_without_labels_is_no_reference():
     assert checks.transcript_problems({"a": []}, {"a": []}) == [
         "a: the reference has no label"

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vllm-parakeet-unified"
-version = "0.1.0rc4"
+version = "0.1.0rc5"
 description = "Out-of-tree plugin for buffered streaming Parakeet Unified ASR on vLLM core (RFC 1 + RFC 2 build)."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -15,15 +15,14 @@ authors = [{name = "Pete Tanski"}]
 # is the deployment's, not a declared dependency. A direct git reference cannot
 # be uploaded to PyPI: it would change before any PyPI release.
 dependencies = [
-    "vllm-nemotron-asr-streaming @ git+https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin.git@7ed1a634c2b4056e1ab6f78c2cabc91f471d181b",
+    "vllm-nemotron-asr-streaming @ git+https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin.git@6b89455ead7c4a648a2931bb430103f294784dd1",
 ]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "soundfile"]
 
-# The frontend this plugin is tested with, by full commit. It is later than
-# v0.5.0rc4, the release that the quick start installs: it answers 503 for a file
-# that is refused at shutdown. The session-entry and whole-file tests use it; it
+# The frontend this plugin is tested with, by full commit: v0.5.0rc5, the release
+# that the quick start installs. The session-entry and whole-file tests use it; it
 # is not a dependency of the package, and a dependency group stays out of the
 # built metadata. soundfile writes and reads the tests' clips. The suite's other
 # third-party imports (torch, numpy, safetensors, tokenizers, sentencepiece,
@@ -32,7 +31,7 @@ test = ["pytest>=8", "soundfile"]
 test = [
     "pytest>=8",
     "soundfile",
-    "vllm-riva-frontend @ git+https://github.com/pdtgct/vllm-riva-frontend.git@7ef89f066bb517253174ae227de0fb2449c58df3",
+    "vllm-riva-frontend @ git+https://github.com/pdtgct/vllm-riva-frontend.git@f1cdcfb5537268011f5e5e5ad1f278960eb52ba1",
 ]
 
 [project.entry-points."vllm.general_plugins"]

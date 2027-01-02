@@ -204,6 +204,10 @@ frames each call decodes, not by the samples received.
 The model has no end-of-utterance output. The factory therefore declares no endpointing and refuses
 an endpoint window or a forced end of utterance, and a transcript closes when its stream ends.
 
+While the engine shuts down, core refuses to admit a new stream. The pinned session factory reports that as
+`engine_shutting_down`, which the frontend answers with `UNAVAILABLE` (an `error` event and close code 1013 over the
+Realtime route), so the client can open the stream on another server.
+
 ## Whole files
 
 `--hf-overrides '{"architectures": ["ParakeetUnifiedWholeFileForRNNT"]}'` selects this architecture over the same
@@ -346,6 +350,11 @@ factory refuses a file with an aborted window with `engine_shutting_down`, also 
 their labels: nothing of the file has been returned, so the client can send it to another server. A frontend that knows
 this reason answers 503 or `UNAVAILABLE`; v0.5.0rc4 and older answer an internal error. A pause in the mode `abort` and
 core's recovery from a fault abort running requests too. Core reports all of these alike, so they get the same answer.
+
+Once the engine process has exited, core fails the requests it has registered, and every window is one. It never answers
+an ordinary file or a live stream that still waits to be admitted. Frontend v0.5.0rc5 and later therefore ends such a
+file about two seconds after the exit and such a stream within a few seconds, and refuses later arrivals at once, with
+503 or `UNAVAILABLE`. Older ones answer at their own time limit.
 
 When the engine returns errors for several windows of a file, the file reports the first. A window that exceeds its
 120 s limit counts only once its request has been aborted. The engine's death replaces any other error, because the

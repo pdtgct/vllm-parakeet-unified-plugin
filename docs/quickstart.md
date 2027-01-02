@@ -1,6 +1,6 @@
 # Quick start
 
-This page installs `vllm-parakeet-unified` v0.1.0rc4, converts the published
+This page installs `vllm-parakeet-unified` v0.1.0rc5, converts the published
 [`nvidia/parakeet-unified-en-0.6b`](https://huggingface.co/nvidia/parakeet-unified-en-0.6b) checkpoint,
 serves it from one `vllm serve` process, and streams a WAV file to it. The first five steps use vLLM's own
 `/v1/realtime` WebSocket. Step 6 adds the Riva endpoints. Step 7 starts a server that transcribes whole files
@@ -39,7 +39,7 @@ VLLM_PRECOMPILED_WHEEL_VARIANT=cu132 \
     pip install -e .
 cd ..
 
-pip install "git+https://github.com/pdtgct/vllm-parakeet-unified-plugin.git@v0.1.0rc4"
+pip install "git+https://github.com/pdtgct/vllm-parakeet-unified-plugin.git@v0.1.0rc5"
 ```
 
 The last command also installs the
@@ -117,7 +117,11 @@ CHUNK_BYTES = 3200  # 100 ms of 16 kHz 16-bit mono audio
 
 async def main(path: str) -> None:
     with wave.open(path, "rb") as wav:
-        if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (16000, 1, 2):
+        if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (
+            16000,
+            1,
+            2,
+        ):
             sys.exit(f"{path} is not 16 kHz mono 16-bit PCM")
         pcm = wav.readframes(wav.getnframes())
 
@@ -131,9 +135,13 @@ async def main(path: str) -> None:
         async def send_audio() -> None:
             for start in range(0, len(pcm), CHUNK_BYTES):
                 chunk = base64.b64encode(pcm[start : start + CHUNK_BYTES]).decode()
-                await ws.send(json.dumps({"type": "input_audio_buffer.append", "audio": chunk}))
+                await ws.send(
+                    json.dumps({"type": "input_audio_buffer.append", "audio": chunk})
+                )
                 await asyncio.sleep(0.1)
-            await ws.send(json.dumps({"type": "input_audio_buffer.commit", "final": True}))
+            await ws.send(
+                json.dumps({"type": "input_audio_buffer.commit", "final": True})
+            )
 
         sender = asyncio.create_task(send_audio())
         try:
@@ -172,7 +180,7 @@ WebSocket and a file route to the same server process. Stop the server, install 
 environment, and serve with both plugins listed:
 
 ```bash
-pip install "git+https://github.com/pdtgct/vllm-riva-frontend.git@7cc82820733ff29a67ea1ccc4136ada9689a7ad5"
+pip install "git+https://github.com/pdtgct/vllm-riva-frontend.git@f1cdcfb5537268011f5e5e5ad1f278960eb52ba1"
 
 VLLM_PLUGINS=parakeet_unified,riva_frontend \
 vllm serve ./parakeet-unified-converted \
@@ -186,7 +194,7 @@ vllm serve ./parakeet-unified-converted \
     --additional-config '{"riva_frontend": {"grpc_bind": "127.0.0.1:50051"}}'
 ```
 
-That commit is frontend release v0.5.0rc4. The server is ready when both of these commands succeed:
+That commit is frontend release v0.5.0rc5. The server is ready when both of these commands succeed:
 
 ```bash
 curl -sf localhost:8000/ready
@@ -210,7 +218,7 @@ python python-clients/scripts/asr/transcribe_file.py \
     --input-file sample.wav
 ```
 
-The frontend's [deployment guide](https://github.com/pdtgct/vllm-riva-frontend/blob/v0.5.0rc4/docs/deployment.md)
+The frontend's [deployment guide](https://github.com/pdtgct/vllm-riva-frontend/blob/v0.5.0rc5/docs/deployment.md)
 describes its other endpoints and options.
 
 ## 7. Transcribe whole files
@@ -337,7 +345,7 @@ export RIVA_FRONTEND_LONG_FILES=false
 
 Decoded audio takes 230 MB an hour, on top of the upload. The directory, the disk space, the number of recordings at once
 and the longest one have
-[options](https://github.com/pdtgct/vllm-riva-frontend/blob/v0.5.0rc4/docs/deployment.md#files-above-vllms-limits),
+[options](https://github.com/pdtgct/vllm-riva-frontend/blob/v0.5.0rc5/docs/deployment.md#files-above-vllms-limits),
 each also as an environment variable.
 
 ## What has been checked

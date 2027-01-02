@@ -13,11 +13,13 @@ import asyncio
 import io
 import json
 import math
+import os
 import shlex
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -110,14 +112,112 @@ def _post(server, path: str, pcm: np.ndarray, **fields):
     )
 
 
-def _text_of_windows(server, model_dir, audio: np.ndarray) -> str:
-    """The text of a long file: the kept labels of its windows, each alone."""
-    alone, labels = e.reference(model_dir), []
-    for w in windows(audio):
-        labels += alone(audio[w.start : w.stop], w.first, w.end)
-    assert labels
+def _windows_alone(server, model_dir, audio: np.ndarray) -> list[str]:
+    """The text of the kept labels of each window of a long file, each alone."""
+    alone = e.reference(model_dir)
     tokenizer = server.engine.renderer.get_tokenizer()
-    return tokenizer.decode(labels, skip_special_tokens=True)
+    return [
+        tokenizer.decode(
+            alone(audio[w.start : w.stop], w.first, w.end), skip_special_tokens=True
+        )
+        for w in windows(audio)
+    ]
+
+
+def _assert_windows(text: str, alone: list[str]) -> None:
+    """``text`` is the windows' texts in order, but for near ties.
+
+    The engine encodes windows in batches, which changes the last digits of some
+    CPUs' sums. Of the 66,000 decisions of the random model in a file of 1,050 s,
+    a few are within 1e-5 of a tie. So at most two windows may differ, each in at
+    most 1% of its labels, and the window after one of them must be exact."""
+    words, at, changed = text.split(), 0, []
+    assert text.strip() == " ".join(words)
+    parts = [part.split() for part in alone]
+    assert all(parts)
+    for index, part in enumerate(parts):
+        end, slack = at + len(part), len(part) // 100
+        if words[at:end] != part:
+            changed.append(index)
+            if index + 1 == len(parts):
+                end = len(words)
+            else:
+                after = parts[index + 1]
+                near = sorted(
+                    range(end - slack, end + slack + 1), key=lambda n: abs(n - end)
+                )
+                found = [n for n in near if words[n : n + len(after)] == after]
+                assert found, f"windows {index} and {index + 1} differ"
+                end = found[0]
+            edits = _edits(words[at:end], part)
+            assert edits <= slack, f"window {index} differs in {edits} labels"
+        at = end
+    assert at == len(words)
+    assert len(changed) <= 2, f"windows {changed} differ"
+
+
+def _edits(got: list[str], want: list[str]) -> int:
+    """Labels inserted, lost or replaced between the first and the last change."""
+    head = len(os.path.commonprefix([got, want]))
+    got, want = got[head:][::-1], want[head:][::-1]
+    tail = len(os.path.commonprefix([got, want]))
+    return max(len(got), len(want)) - tail
+
+
+def _new(part: list[str]) -> list[str]:
+    return [*part[:40], "new", *part[41:]]
+
+
+# @spec OR-24
+@pytest.mark.parametrize(
+    ("change", "accepted"),
+    [
+        (lambda w: w, True),
+        (lambda w: [w[0], _new(w[1]), *w[2:]], True),
+        (lambda w: [*w[:-1], w[-1][:40] + w[-1][41:]], True),
+        (lambda w: [_new(p) if n in (0, 2) else p for n, p in enumerate(w)], True),
+        (lambda w: [_new(p) if n in (0, 2, 4) else p for n, p in enumerate(w)], False),
+        (lambda w: [w[0], _new(w[1]), _new(w[2]), *w[3:]], False),
+        (lambda w: w[:-1], False),
+        (lambda w: w[1:], False),
+        (lambda w: [*w[:2], *w[3:]], False),
+        (lambda w: [*w[:3], *w[2:]], False),
+        (lambda w: [w[4], *w[1:4], w[0], *w[5:]], False),
+        (lambda w: [*w[:2], w[4], *w[3:]], False),
+        (lambda w: [[w[0][0]] * len(w[0]), *w[1:]], False),
+        (lambda w: [*w[:-1], [w[-1][0]] * len(w[-1])], False),
+        (lambda w: [part[:-1] for part in w], False),
+        (lambda w: [part[1:] for part in w], False),
+    ],
+    ids=[
+        "same",
+        "one-label",
+        "one-label-of-the-last",
+        "two-windows",
+        "three-windows",
+        "two-in-a-row",
+        "last-lost",
+        "first-lost",
+        "lost",
+        "repeated",
+        "swapped",
+        "replaced",
+        "first-constant",
+        "last-constant",
+        "ends-short",
+        "starts-short",
+    ],
+)
+def test_the_comparison_of_windows_finds_a_wrong_file(change, accepted):
+    rng = np.random.default_rng(0)
+    parts = [[f"x{n}" for n in rng.integers(0, 9, 900)] for _ in range(6)]
+    text = " ".join(word for part in change(parts) for word in part)
+    alone = [" ".join(part) for part in parts]
+    if accepted:
+        _assert_windows(text, alone)
+    else:
+        with pytest.raises(AssertionError):
+            _assert_windows(text, alone)
 
 
 def _recognize(server, pcm: np.ndarray, **fields):
@@ -298,7 +398,9 @@ def test_the_frontend_s_route_takes_a_file_above_the_limit(server, model_dir):
     pcm = _pcm(W.MAX_SAMPLES + 1_600, seed=10)
     reply = _post(server, FRONTEND, pcm)
     assert reply.status_code == 200, reply.text
-    text = _text_of_windows(server, model_dir, pcm.astype(np.float32) / 32768.0)
+    audio = pcm.astype(np.float32) / 32768.0
+    # Exact: no machine has shown a near tie in this file (_assert_windows).
+    text = " ".join(_windows_alone(server, model_dir, audio))
     assert reply.json()["text"].strip() == text.strip() != ""
 
 
@@ -406,7 +508,7 @@ def test_a_long_file_is_transcribed_beside_short_ones(
     assert len(list(windows(long))) == 11
     assert len(in_flight) == 11 + 1, "each window is sent once"
     assert max(in_flight) >= 8, "no window was queued"
-    assert done.text == _text_of_windows(server, model_dir, long)
+    _assert_windows(done.text, _windows_alone(server, model_dir, long))
     assert done.processed_samples == len(long)
 
 
@@ -494,38 +596,34 @@ def test_a_second_input_ends_the_request_in_an_error(server, expected):
     assert _recognize(server, pcm) == expected(pcm)
 
 
-# @spec OR-22, OR-24
-def test_a_file_refused_during_shutdown_can_be_sent_again(
-    model_dir, monkeypatch, tmp_path
-):
-    """The engine still works on a request when it is told to shut down, and
-    refuses what has arrived by the time that step ends."""
-    from vllm.sampling_params import RequestOutputKind, SamplingParams
+class HeldServer(s.Server):
+    """A server whose engine holds its next step until ``release``."""
 
-    monkeypatch.setenv("VLLM_PLUGINS", PLUGINS)
-    monkeypatch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
-    # The long file's groups have one size, whatever else the server has had.
-    monkeypatch.setattr(session, "QUIET_SECONDS", math.inf)
-    held = tmp_path / "held"
-    held.touch()
-    long = np.zeros(W.MAX_SAMPLES + 1_600, np.int16)
-    ordinary = long[: W.SAMPLE_RATE]
-    options = {"max_concurrent_files": 3, "long_file_min_free_bytes": 1}
-    started = s.Server(model_dir, frontend=options)
-    engine = started.engine
+    def hold(self, flag: Path) -> None:
+        """Start a request; the engine holds the step that runs it."""
+        self._flag = flag
+        flag.touch()
+        self.running = asyncio.run_coroutine_threadsafe(self._run(), self._loop)
+        self.wait_for("1 0")
 
-    async def run() -> str | None:
-        await engine.collective_rpc("hold_steps", args=(str(held),))
-        prompt = e.file_prompt(started.config, np.zeros(16_000, np.float32))
+    async def _run(self) -> str | None:
+        from vllm.sampling_params import RequestOutputKind, SamplingParams
+
+        await self.engine.collective_rpc("hold_steps", args=(str(self._flag),))
+        prompt = e.file_prompt(self.config, np.zeros(16_000, np.float32))
         params = SamplingParams(
             temperature=0, max_tokens=W.ROW_BOUND, output_kind=RequestOutputKind.DELTA
         )
-        async for output in engine.generate(prompt, params, "running"):
+        async for output in self.engine.generate(prompt, params, "running"):
             reason = output.outputs[0].finish_reason
         return reason
 
-    def wait_for(arrivals: str) -> None:
-        arrived = held.with_suffix(".arrived")
+    def release(self) -> None:
+        self._flag.unlink(missing_ok=True)
+
+    def wait_for(self, arrivals: str) -> None:
+        """Wait until the engine has received these requests and calls."""
+        arrived = self._flag.with_suffix(".arrived")
         deadline = time.monotonic() + 60
         found = ""
         while found != arrivals:
@@ -533,31 +631,92 @@ def test_a_file_refused_during_shutdown_can_be_sent_again(
             time.sleep(0.01)
             found = arrived.read_text() if arrived.exists() else ""
 
+    @property
+    def process(self) -> Any:
+        [process] = self.engine.engine_core.resources.engine_manager.processes
+        return process
+
+
+@pytest.fixture
+def held_server(model_dir, monkeypatch, tmp_path):
+    monkeypatch.setenv("VLLM_PLUGINS", PLUGINS)
+    monkeypatch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
+    # The long file's groups have one size, whatever else the server has had.
+    monkeypatch.setattr(session, "QUIET_SECONDS", math.inf)
+    options = {"max_concurrent_files": 3, "long_file_min_free_bytes": 1}
+    started = HeldServer(model_dir, frontend=options)
     try:
-        with ThreadPoolExecutor(4) as threads:
-            try:
-                running = threads.submit(started.run, run())
-                wait_for("1 0")
-                [process] = engine.engine_core.resources.engine_manager.processes
-                process.terminate()
-                files = [
-                    threads.submit(_post, started, FRONTEND, pcm)
-                    for pcm in (long, ordinary)
-                ]
-                recognize = threads.submit(_recognize, started, ordinary)
-                # A request for each window of the long file's first group, and a
-                # call for each of the two others.
-                wait_for(f"{1 + session.SHARED[0]} 2")
-            finally:
-                held.unlink()
-            assert running.result() == "stop", "the engine ends what it has"
-            for file in files:
-                answer = file.result()
-                assert answer.status_code == 503, answer.text
-                message = answer.json()["error"]["message"]
-                assert message == "service_unavailable: the server is shutting down"
-            error = recognize.exception()
-            assert isinstance(error, grpc.RpcError)
-            assert error.code() is grpc.StatusCode.UNAVAILABLE, error.details()
+        started.hold(tmp_path / "held")
+        yield started
     finally:
+        started.release()
         started.close()
+
+
+LONG = np.zeros(W.MAX_SAMPLES + 1_600, np.int16)
+ORDINARY = LONG[: W.SAMPLE_RATE]
+
+
+def _refused(answer, detail: str) -> None:
+    assert answer.status_code == 503, answer.text
+    assert answer.json()["error"]["message"] == f"service_unavailable: {detail}"
+
+
+def _unavailable(error: BaseException | None, detail: str) -> None:
+    """The frontend refused the call: a lost connection is UNAVAILABLE too."""
+    assert isinstance(error, grpc.RpcError)
+    assert error.code() is grpc.StatusCode.UNAVAILABLE, error.details()
+    assert error.details() == f"service_unavailable: {detail}"
+
+
+# @spec OR-22, OR-24
+def test_a_file_refused_during_shutdown_can_be_sent_again(held_server):
+    """The engine still works on a request when it is told to shut down, and
+    refuses what has arrived by the time that step ends."""
+    with ThreadPoolExecutor(3) as threads:
+        try:
+            held_server.process.terminate()
+            files = [
+                threads.submit(_post, held_server, FRONTEND, pcm)
+                for pcm in (LONG, ORDINARY)
+            ]
+            recognize = threads.submit(_recognize, held_server, ORDINARY)
+            # A request for each window of the long file's first group, and a
+            # call for each of the two others.
+            held_server.wait_for(f"{1 + session.SHARED[0]} 2")
+        finally:
+            held_server.release()
+        assert held_server.running.result(60) == "stop", "the engine ends what it has"
+        for file in files:
+            _refused(file.result(), "the server is shutting down")
+        _unavailable(recognize.exception(), "the server is shutting down")
+
+
+# @spec OR-22
+def test_a_file_that_the_exited_engine_left_waiting_can_be_sent_again(held_server):
+    """Core ends no call that waits for an engine that exits. No long file is
+    sent: its failure would close the frontend to files by itself."""
+    from vllm.v1.engine.exceptions import EngineDeadError
+
+    with ThreadPoolExecutor(3) as threads:
+        waiting = [
+            threads.submit(_post, held_server, FRONTEND, ORDINARY, stream=stream)
+            for stream in ("false", "true")
+        ]
+        recognize = threads.submit(_recognize, held_server, ORDINARY)
+        held_server.wait_for("1 3")
+        held_server.process.kill()
+        start = time.monotonic()
+        for file in waiting:
+            _refused(file.result(), "the engine is dead")
+        _unavailable(recognize.exception(), "the engine is dead")
+        assert time.monotonic() - start < 15
+        with pytest.raises(EngineDeadError):
+            held_server.running.result(60)
+    start = time.monotonic()
+    for pcm in (ORDINARY, LONG):
+        _refused(_post(held_server, FRONTEND, pcm), "the frontend is not serving")
+    with pytest.raises(grpc.RpcError) as refused:
+        _recognize(held_server, ORDINARY)
+    _unavailable(refused.value, "the frontend is not serving")
+    assert time.monotonic() - start < 15

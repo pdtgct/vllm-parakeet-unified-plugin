@@ -8,7 +8,7 @@ English RNN-T speech recognition model. A server runs one of two modes:
   between engine steps.
 - **whole files**: each file is encoded once with full context, and many files are decoded together.
 
-**Status: pre-release (`0.1.0rc4`).** It needs a vLLM core build that no vLLM release contains; see
+**Status: pre-release (`0.1.0rc5`).** It needs a vLLM core build that no vLLM release contains; see
 [Requirements](#requirements). The GPU tests and the server
 have run on one A40; [docs/evidence.md](docs/evidence.md) says what was measured.
 
@@ -25,7 +25,7 @@ registration stops with an error that names what is missing.
 | --- | --- |
 | vLLM core | [`pdtgct/vllm`](https://github.com/pdtgct/vllm), branch `stage2-d4-token-values-20261214`, commit `fab1cba8362a36f888c1fccd2c4e9f6c5b881782`. It is based on upstream commit `842f74fa8dff2c6792bd68b021c92d8fbf2b93bc`, whose precompiled wheel (variant `cu132`) it installs over. |
 | [Nemotron streaming plugin](https://github.com/pdtgct/vllm-nemotron-asr-streaming-plugin) | The commit in this package's `pyproject.toml`. pip installs it as a dependency. This package uses its RNN-T decoder, state layer and session code. |
-| [`vllm-riva-frontend`](https://github.com/pdtgct/vllm-riva-frontend) | v0.5.0rc4, commit `7cc82820733ff29a67ea1ccc4136ada9689a7ad5`. Needed only for the Riva endpoints. |
+| [`vllm-riva-frontend`](https://github.com/pdtgct/vllm-riva-frontend) | v0.5.0rc5, commit `f1cdcfb5537268011f5e5e5ad1f278960eb52ba1`. Needed only for the Riva endpoints. |
 
 ## Quick start
 
@@ -36,7 +36,9 @@ are the reference for each step.
 
 Use a fresh virtual environment. The pinned commit of the Nemotron streaming plugin has the same version number as
 that plugin's release v0.2.0rc4 but later code. In an environment that has v0.2.0rc4, pip can keep it, and then the
-server does not start.
+server does not start. In an environment of this plugin's v0.1.0rc4, pip can keep the Nemotron commit that v0.1.0rc4
+pins: the server starts, but it answers a live stream that arrives during a shutdown with `INTERNAL` instead of
+`UNAVAILABLE`.
 
 1. Install the core build:
 
@@ -54,13 +56,13 @@ server does not start.
 2. Install this plugin. pip also installs the Nemotron streaming plugin at the pinned commit:
 
    ```bash
-   pip install "git+https://github.com/pdtgct/vllm-parakeet-unified-plugin.git@v0.1.0rc4"
+   pip install "git+https://github.com/pdtgct/vllm-parakeet-unified-plugin.git@v0.1.0rc5"
    ```
 
 3. For the Riva endpoints, install the frontend:
 
    ```bash
-   pip install "git+https://github.com/pdtgct/vllm-riva-frontend.git@7cc82820733ff29a67ea1ccc4136ada9689a7ad5"
+   pip install "git+https://github.com/pdtgct/vllm-riva-frontend.git@f1cdcfb5537268011f5e5e5ad1f278960eb52ba1"
    ```
 
 Neither plugin is on PyPI, which does not accept a package with a direct git dependency.
