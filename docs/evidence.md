@@ -379,11 +379,11 @@ Words are compared without case and punctuation. The whole-file mode writes "flo
 "flour-fattened sauce". This checks that the page works for one clip, one request at a time. Earlier runs passed too: steps 1 to 6 at
 v0.1.0rc2's code, steps 1 to 7, without the long recording, at v0.1.0rc3's, and the whole page at v0.1.0rc4. The run logs are not public.
 
-The 12 GPU tests passed in the same run, and so did the CPU tests of registration, compiled graphs and the whole-file routes. With
-the float16 encoder, one file of 300 s in 169 differed from the float32 transcript in 19 of 1,597 labels. All were commas and capitals,
-and every word was equal. The cause, found on a CPU, is one near tie, between `well` and `Well` where two clips meet. In the float32 decoder those
-two scores are 0.0026 apart, the closest pair in the file, and with that one label forced it returns the float16 transcript exactly.
-The model goes on in the style, with or without punctuation, that it has begun.
+The 12 GPU tests passed in the same run, and so did the CPU tests of registration, compiled graphs and the whole-file routes.
+With the float16 encoder, one file of 300 s in 169 differed from the float32 transcript in 19 of 1,597 labels. All were commas
+and capitals, and every word was equal. The cause, found on a CPU, is one near tie, between `well` and `Well` where two clips
+meet. In the float32 decoder those two scores are 0.0026 apart, the closest pair in the file, and with that one label forced it
+returns the float16 transcript exactly. The model goes on in the style, with or without punctuation, that it has begun.
 
 ## A failed or stopping engine on an A40
 
