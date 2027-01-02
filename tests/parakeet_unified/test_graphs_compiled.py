@@ -46,9 +46,9 @@ def fresh_dynamo():
 
 @pytest.fixture
 def no_cpu_libraries():
-    """PyTorch selects NNPACK for a CPU convolution of fewer than 16 rows, and
-    oneDNN for one of 16 or more. The two-row example would bind a frame to
-    fewer than 16 rows. A GPU uses neither."""
+    """To choose a library for a CPU convolution, PyTorch compares the rows with
+    16. That would bind the frame of the two-row example to fewer than 16 rows.
+    Without NNPACK and oneDNN there is no comparison. A GPU uses neither."""
     nnpack = torch.backends.nnpack.set_flags(False)
     onednn = torch.backends.mkldnn.set_flags(False)
     yield

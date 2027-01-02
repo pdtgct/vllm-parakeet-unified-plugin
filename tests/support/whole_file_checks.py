@@ -6,7 +6,7 @@ should. A gate returns its problems as text, and none when it passes."""
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -72,8 +72,24 @@ CHANGED_PER_THOUSAND = 2
 def allowance(labels: int) -> int:
     """The most labels one file may have changed: a near tie and the capital
     after it, and as much again for each 500 labels (about 150 s), because the
-    clips return about every 200 s."""
+    clips return about every 200 s. In the float16 arm this counts words
+    (:func:`plain_words`)."""
     return 2 + labels // 500 * 2
+
+
+def plain_words(text: str) -> list[str]:
+    """The words of a transcript without capitals and punctuation marks.
+
+    The model writes some stretches with marks and capitals and some without,
+    and what it has written decides how it goes on. One near tie, such as
+    ``well`` or ``Well`` where two clips meet, can so change the marks of the
+    next 20 clips. On an A40 the float16 arm changed 14 places (19 labels) of a
+    300 s file in this way. Its float32 scores of that first label were 0.0026
+    apart, the closest in the file, and the float32 decoder returned the float16
+    transcript, label for label, when that one label was forced. No word
+    differed. The marks therefore count in the total of all files
+    (:data:`CHANGED_PER_THOUSAND`), and each file's words have the allowance."""
+    return re.sub(r"[^\w']+", " ", text.lower()).split()
 
 
 def settings(model_dir: Path, name: str) -> dict[str, Any]:
@@ -214,8 +230,8 @@ def same_audio(files: Sequence[Mapping[str, Any]]) -> list[list[str]]:
 # ------------------------------------------------------------- transcripts
 
 
-def edits(got: Sequence[int], want: Sequence[int]) -> int:
-    """The Levenshtein distance of two label sequences."""
+def edits(got: Sequence[Any], want: Sequence[Any]) -> int:
+    """The Levenshtein distance of two sequences of labels or of words."""
     if list(got) == list(want):
         return 0
     row = list(range(len(want) + 1))
@@ -259,10 +275,12 @@ def transcript_problems(
     *,
     changed_per_thousand: float | None = None,
     exact: bool = False,
+    words: Callable[[Sequence[int]], Sequence[str]] | None = None,
 ) -> list[str]:
     """``want``'s files in ``got``: each has a transcript, each is within its own
     allowance, and all are within ``changed_per_thousand`` if given. ``exact``
-    allows no difference."""
+    allows no difference. With ``words``, which turns labels into words, each
+    file's allowance is for its words and only the total counts the labels."""
     problems, changed = [], 0
     for name, labels in want.items():
         if not labels:
@@ -270,13 +288,16 @@ def transcript_problems(
         elif not got.get(name):
             problems.append(f"{name}: no transcript, the reference has {len(labels)}")
         else:
-            count = edits(got[name], labels)
+            count, size, unit = edits(got[name], labels), len(labels), "labels"
             changed += count
-            allowed = 0 if exact else allowance(len(labels))
+            if words is not None:
+                spoken = words(labels)
+                count, size = edits(words(got[name]), spoken), len(spoken)
+                unit = "words"
+            allowed = 0 if exact else allowance(size)
             if count > allowed:
                 problems.append(
-                    f"{name}: {count} of {len(labels)} labels differ, more than "
-                    f"{allowed}"
+                    f"{name}: {count} of {size} {unit} differ, more than {allowed}"
                 )
     total = sum(map(len, want.values()))
     if (

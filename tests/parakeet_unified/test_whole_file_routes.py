@@ -13,6 +13,7 @@ import asyncio
 import io
 import json
 import math
+import os
 import shlex
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -111,37 +112,104 @@ def _post(server, path: str, pcm: np.ndarray, **fields):
     )
 
 
-def _assert_text_of_windows(text: str, server, model_dir, audio: np.ndarray) -> None:
-    """The text of a long file is the kept labels of its windows, each alone.
-
-    The engine encodes windows in batches, which changes the last digits of a
-    CPU's sums, and the random model has near ties. So at most two windows may
-    differ, and their neighbours show that nothing is lost or moved there."""
+def _windows_alone(server, model_dir, audio: np.ndarray) -> list[str]:
+    """The text of the kept labels of each window of a long file, each alone."""
     alone = e.reference(model_dir)
     tokenizer = server.engine.renderer.get_tokenizer()
-    parts = [
+    return [
         tokenizer.decode(
             alone(audio[w.start : w.stop], w.first, w.end), skip_special_tokens=True
-        ).split()
+        )
         for w in windows(audio)
     ]
-    assert all(parts)
+
+
+def _assert_windows(text: str, alone: list[str]) -> None:
+    """``text`` is the windows' texts in order, but for near ties.
+
+    The engine encodes windows in batches, which changes the last digits of some
+    CPUs' sums. Of the 66,000 decisions of the random model in a file of 1,050 s,
+    a few are within 1e-5 of a tie. So at most two windows may differ, each in at
+    most 1% of its labels, and the window after one of them must be exact."""
     words, at, changed = text.split(), 0, []
+    assert text.strip() == " ".join(words)
+    parts = [part.split() for part in alone]
+    assert all(parts)
     for index, part in enumerate(parts):
-        end = at + len(part)
+        end, slack = at + len(part), len(part) // 100
         if words[at:end] != part:
             changed.append(index)
-            after = parts[index + 1] if index + 1 < len(parts) else []
-            ends = [
-                n
-                for n in range(max(at, end - 50), min(len(words), end + 50) + 1)
-                if (words[n : n + len(after)] == after if after else n == len(words))
-            ]
-            assert ends, f"window {index} differs, and so does what follows it"
-            end = ends[0]
+            if index + 1 == len(parts):
+                end = len(words)
+            else:
+                after = parts[index + 1]
+                near = sorted(
+                    range(end - slack, end + slack + 1), key=lambda n: abs(n - end)
+                )
+                found = [n for n in near if words[n : n + len(after)] == after]
+                assert found, f"windows {index} and {index + 1} differ"
+                end = found[0]
+            edits = _edits(words[at:end], part)
+            assert edits <= slack, f"window {index} differs in {edits} labels"
         at = end
     assert at == len(words)
-    assert len(changed) <= 2, changed
+    assert len(changed) <= 2, f"windows {changed} differ"
+
+
+def _edits(got: list[str], want: list[str]) -> int:
+    """Labels inserted, lost or replaced between the first and the last change."""
+    head = len(os.path.commonprefix([got, want]))
+    got, want = got[head:][::-1], want[head:][::-1]
+    tail = len(os.path.commonprefix([got, want]))
+    return max(len(got), len(want)) - tail
+
+
+# @spec OR-24
+@pytest.mark.parametrize(
+    ("change", "accepted"),
+    [
+        (lambda w: w, True),
+        (lambda w: [w[0], w[1][:40] + ["new"] + w[1][41:], *w[2:]], True),
+        (lambda w: [*w[:-1], w[-1][:40] + w[-1][41:]], True),
+        (lambda w: [part[:40] + ["new"] + part[41:] for part in w[:3]] + w[3:], False),
+        (lambda w: w[:-1], False),
+        (lambda w: w[1:], False),
+        (lambda w: [*w[:2], *w[3:]], False),
+        (lambda w: [*w[:3], *w[2:]], False),
+        (lambda w: [w[4], *w[1:4], w[0], *w[5:]], False),
+        (lambda w: [*w[:2], w[4], *w[3:]], False),
+        (lambda w: [[w[0][0]] * len(w[0]), *w[1:]], False),
+        (lambda w: [*w[:-1], [w[-1][0]] * len(w[-1])], False),
+        (lambda w: [part[:-1] for part in w], False),
+        (lambda w: [part[1:] for part in w], False),
+    ],
+    ids=[
+        "same",
+        "one-label",
+        "one-label-of-the-last",
+        "three-windows",
+        "last-lost",
+        "first-lost",
+        "lost",
+        "repeated",
+        "swapped",
+        "replaced",
+        "first-constant",
+        "last-constant",
+        "ends-short",
+        "starts-short",
+    ],
+)
+def test_the_comparison_of_windows_finds_a_wrong_file(change, accepted):
+    rng = np.random.default_rng(0)
+    parts = [[f"x{n}" for n in rng.integers(0, 9, 900)] for _ in range(6)]
+    text = " ".join(word for part in change(parts) for word in part)
+    alone = [" ".join(part) for part in parts]
+    if accepted:
+        _assert_windows(text, alone)
+    else:
+        with pytest.raises(AssertionError):
+            _assert_windows(text, alone)
 
 
 def _recognize(server, pcm: np.ndarray, **fields):
@@ -323,7 +391,8 @@ def test_the_frontend_s_route_takes_a_file_above_the_limit(server, model_dir):
     reply = _post(server, FRONTEND, pcm)
     assert reply.status_code == 200, reply.text
     audio = pcm.astype(np.float32) / 32768.0
-    _assert_text_of_windows(reply.json()["text"], server, model_dir, audio)
+    text = " ".join(_windows_alone(server, model_dir, audio))
+    assert reply.json()["text"].strip() == text.strip() != ""
 
 
 # @spec OR-22
@@ -430,7 +499,7 @@ def test_a_long_file_is_transcribed_beside_short_ones(
     assert len(list(windows(long))) == 11
     assert len(in_flight) == 11 + 1, "each window is sent once"
     assert max(in_flight) >= 8, "no window was queued"
-    _assert_text_of_windows(done.text, server, model_dir, long)
+    _assert_windows(done.text, _windows_alone(server, model_dir, long))
     assert done.processed_samples == len(long)
 
 

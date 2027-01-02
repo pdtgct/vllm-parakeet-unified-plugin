@@ -14,6 +14,9 @@ batches of different sizes, the fullest batch among them
 * One file at each length has the same encoder output in the largest batch, alone
   and without padding, up to rounding, and files with the same audio the same
   transcript in every batch, up to near ties.
+* In the float16 arm a file longer than a clip is held to its words, and its
+  capitals and punctuation marks to a total over all files: one near tie can
+  change them over a long stretch.
 * Two windows of a file, which keep a part of its labels each, return together
   what an ordinary request in the same step returns.
 * Each step's captured decoder equals the eager decoder on the same frames.
@@ -103,11 +106,20 @@ def served(tmp_path_factory):
         return reply
 
     run.evidence = evidence
+    run.model_dir = model_dir
     return run
 
 
 def labels(reply: dict) -> dict[str, list[int]]:
     return {n: r["token_ids"] for n, r in reply["reads"]["streams"].items()}
+
+
+def label_words(model_dir: Path):
+    """``checks.plain_words`` of a label sequence, by the served tokenizer."""
+    from tokenizers import Tokenizer
+
+    tokenizer = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
+    return lambda ids: checks.plain_words(tokenizer.decode(list(ids)))
 
 
 def nemo() -> dict[str, list[int]]:
@@ -168,6 +180,12 @@ def test_every_file_equals_its_references(served, offline, arm):
     if arm != "eager":
         references["eager"] = labels(served("eager"))
         tolerance["eager"] = {"changed_per_thousand": checks.CHANGED_PER_THOUSAND}
+    if ARMS[arm].encoder_dtype == "float16":
+        # A near tie can change the marks of a long stretch (``plain_words``).
+        # "eager" holds every file, so its total bounds the marks of them all.
+        words = label_words(served.model_dir)
+        for name in references.keys() - {"nemo"}:
+            tolerance.setdefault(name, {})["words"] = words
     problems = {
         name: checks.transcript_problems(got, want, **tolerance.get(name, {}))
         for name, want in references.items()
